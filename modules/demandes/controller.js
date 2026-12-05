@@ -213,6 +213,7 @@ async function getAllDemandes(req, res) {
 }
 
 // Détecter les doublons
+// Détecter les doublons
 async function detecterDoublons(demande) {
   try {
     const result = await pool.query(`
@@ -221,8 +222,8 @@ async function detecterDoublons(demande) {
       WHERE id != $1
         AND telephone = $2
         AND destination_id = $3
-        AND ABS(EXTRACT(DAY FROM (date_depart - $4::date))) <= 3
-        AND EXTRACT(DAY FROM (date_creation - $5::timestamp)) BETWEEN -7 AND 7
+        AND ABS(date_depart - $4::date) <= 3
+        AND (date_creation::date - $5::date) BETWEEN -7 AND 7
         AND statut != 'annulee'
       ORDER BY date_creation DESC
     `, [
@@ -239,6 +240,7 @@ async function detecterDoublons(demande) {
     return [];
   }
 }
+
 
 // GET /api/demandes/:id
 async function getDemandeById(req, res) {
