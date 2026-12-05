@@ -24,7 +24,7 @@ async function uploadPhotos(req, res) {
     
     try {
       for (const file of req.files) {
-        // 👇 ENVOI VERS CLOUDINARY
+        // Envoi vers Cloudinary (inchangé)
         const result = await new Promise((resolve, reject) => {
           const stream = cloudinary.uploader.upload_stream(
             { folder: 'shams-tour' }, 
@@ -36,10 +36,10 @@ async function uploadPhotos(req, res) {
           stream.end(file.buffer);
         });
 
-        // On enregistre l'URL Cloudinary dans la base de données
+        // ✅ PostgreSQL : $1, $2, $3
         await pool.query(`
           INSERT INTO photo (activite_id, fichier, texte_alt)
-          VALUES (?, ?, ?)
+          VALUES ($1, $2, $3)
         `, [activiteId, result.secure_url, 'Photo de l\'activité']);
       }
       res.json({ message: 'Photos ajoutées avec succès' });
@@ -54,10 +54,10 @@ async function uploadPhotos(req, res) {
 async function getPhotosByActivite(req, res) {
   try {
     const { activiteId } = req.params;
-    const [photos] = await pool.query('SELECT * FROM photo WHERE activite_id = ?', [activiteId]);
+    // ✅ PostgreSQL : $1 et result.rows
+    const result = await pool.query('SELECT * FROM photo WHERE activite_id = $1', [activiteId]);
     
-    // On renvoie directement l'URL Cloudinary stockée dans 'fichier'
-    const photosAvecUrl = photos.map(p => ({
+    const photosAvecUrl = result.rows.map(p => ({
       ...p,
       url: p.fichier 
     }));
@@ -71,7 +71,8 @@ async function getPhotosByActivite(req, res) {
 async function deletePhoto(req, res) {
   try {
     const { photoId } = req.params;
-    await pool.query('DELETE FROM photo WHERE id = ?', [photoId]);
+    // ✅ PostgreSQL : $1
+    await pool.query('DELETE FROM photo WHERE id = $1', [photoId]);
     res.json({ message: 'Photo supprimée' });
   } catch (error) {
     res.status(500).json({ error: 'Erreur serveur' });
