@@ -5,26 +5,28 @@ const { pool } = require('../../config/db');
 async function getPropositionsByDemande(req, res) {
   try {
     const { id } = req.params;
-    const [propositions] = await pool.query(`
+    const propositionsResult = await pool.query(`
       SELECT p.*, u.nom_complet AS auteur_nom,
              u2.nom_complet AS accord_recueilli_par_nom
       FROM proposition p
       LEFT JOIN utilisateur u ON p.auteur_id = u.id
       LEFT JOIN utilisateur u2 ON p.accord_recueilli_par = u2.id
-      WHERE p.demande_id = ?
+      WHERE p.demande_id = $1
       ORDER BY p.numero_version DESC
     `, [id]);
 
+    const propositions = propositionsResult.rows;
+
     // Récupérer les éléments pour chaque proposition
     for (const prop of propositions) {
-      const [elements] = await pool.query(`
+      const elementsResult = await pool.query(`
         SELECT ep.*, a.nom AS activite_nom
         FROM element_proposition ep
         LEFT JOIN activite a ON ep.activite_id = a.id
-        WHERE ep.proposition_id = ?
+        WHERE ep.proposition_id = $1
         ORDER BY ep.jour, ep.horaire_debut
       `, [prop.id]);
-      prop.elements = elements;
+      prop.elements = elementsResult.rows;
     }
 
     res.json(propositions);
@@ -41,23 +43,25 @@ async function creerProposition(req, res) {
     const { elements, notes } = req.body;
 
     // Vérifier la demande
-    const [demandes] = await pool.query(
-      'SELECT * FROM demande WHERE id = ?',
+    const demandes = await pool.query(
+      'SELECT * FROM demande WHERE id = $1',
       [id]
     );
 
-    if (demandes.length === 0) {
+    if (demandes.rows.length === 0) {
       return res.status(404).json({ error: 'Demande non trouvée' });
     }
 
     // Récupérer la dernière version
-    const [derniere] = await pool.query(`
+    const derniere = await pool.query(`
       SELECT MAX(numero_version) AS max_version
       FROM proposition
-      WHERE demande_id = ?
+      WHERE demande_id = $1
     `, [id]);
 
-    const nouvelleVersion = (derniere[0].max_version || 0) + 1;
+    // ✅ PostgreSQL renvoie une chaîne, il faut parseInt
+    const maxVersion = parseInt(derniere.rows[0].max_version) || 0;
+    const nouvelleVersion = maxVersion + 1;
 
     // Calculer le total
     let total = 0;
@@ -65,30 +69,31 @@ async function creerProposition(req, res) {
       total = elements.reduce((sum, el) => sum + (el.prix || 0), 0);
     }
 
-    // Calculer les écarts (différence avec la version précédente)
+    // Calculer les écarts
     let ecarts = '';
     if (nouvelleVersion > 1) {
-      const [ancienne] = await pool.query(`
+      const ancienne = await pool.query(`
         SELECT * FROM proposition
-        WHERE demande_id = ?
+        WHERE demande_id = $1
         ORDER BY numero_version DESC
         LIMIT 1
       `, [id]);
 
-      if (ancienne.length > 0) {
-        const diffPrix = total - ancienne[0].total;
+      if (ancienne.rows.length > 0) {
+        const diffPrix = total - ancienne.rows[0].total;
         ecarts = `Prix : ${diffPrix > 0 ? '+' : ''}${diffPrix.toLocaleString('fr-FR')} Ar`;
       }
     }
 
     // Créer la proposition
-    const [result] = await pool.query(`
+    const result = await pool.query(`
       INSERT INTO proposition (
         demande_id, numero_version, auteur_id, total, ecarts
-      ) VALUES (?, ?, ?, ?, ?)
+      ) VALUES ($1, $2, $3, $4, $5)
+      RETURNING id
     `, [id, nouvelleVersion, req.utilisateur.id, total, ecarts]);
 
-    const propositionId = result.insertId;
+    const propositionId = result.rows[0].id;
 
     // Insérer les éléments
     if (elements && elements.length > 0) {
@@ -97,7 +102,7 @@ async function creerProposition(req, res) {
           INSERT INTO element_proposition (
             proposition_id, jour, horaire_debut, horaire_fin,
             activite_id, libelle, prix, duree_min, statut_disponibilite
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'a_verifier')
+          ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'a_verifier')
         `, [
           propositionId,
           el.jour,
@@ -114,7 +119,7 @@ async function creerProposition(req, res) {
     // Enregistrer l'événement
     await pool.query(`
       INSERT INTO evenement (demande_id, type, auteur_id, detail)
-      VALUES (?, 'version', ?, ?)
+      VALUES ($1, 'version', $2, $3)
     `, [id, req.utilisateur.id, `Proposition v${nouvelleVersion} créée`]);
 
     res.status(201).json({
@@ -140,23 +145,24 @@ async function enregistrerAccord(req, res) {
     }
 
     // Vérifier que la proposition existe et appartient à la demande
-    const [propositions] = await pool.query(`
+    const propositions = await pool.query(`
       SELECT * FROM proposition
-      WHERE id = ? AND demande_id = ?
+      WHERE id = $1 AND demande_id = $2
     `, [propId, id]);
 
-    if (propositions.length === 0) {
+    if (propositions.rows.length === 0) {
       return res.status(404).json({ error: 'Proposition non trouvée' });
     }
 
     // Vérifier que c'est la dernière version
-    const [derniere] = await pool.query(`
+    const derniere = await pool.query(`
       SELECT MAX(numero_version) AS max_version
       FROM proposition
-      WHERE demande_id = ?
+      WHERE demande_id = $1
     `, [id]);
 
-    if (propositions[0].numero_version !== derniere[0].max_version) {
+    const maxVersion = parseInt(derniere.rows[0].max_version) || 0;
+    if (propositions.rows[0].numero_version !== maxVersion) {
       return res.status(400).json({ 
         error: 'L\'accord doit être enregistré sur la dernière version communiquée' 
       });
@@ -165,17 +171,17 @@ async function enregistrerAccord(req, res) {
     // Enregistrer l'accord
     await pool.query(`
       UPDATE proposition SET
-        accord_mode = ?,
+        accord_mode = $1,
         accord_date = NOW(),
-        accord_recueilli_par = ?
-      WHERE id = ?
+        accord_recueilli_par = $2
+      WHERE id = $3
     `, [mode, req.utilisateur.id, propId]);
 
     // Enregistrer l'événement
     await pool.query(`
       INSERT INTO evenement (demande_id, type, auteur_id, detail)
-      VALUES (?, 'accord', ?, ?)
-    `, [id, req.utilisateur.id, `Accord client enregistré (${mode}) sur v${propositions[0].numero_version}`]);
+      VALUES ($1, 'accord', $2, $3)
+    `, [id, req.utilisateur.id, `Accord client enregistré (${mode}) sur v${propositions.rows[0].numero_version}`]);
 
     res.json({
       message: 'Accord enregistré',
@@ -202,10 +208,10 @@ async function verifierLigneProposition(req, res) {
 
     await pool.query(`
       UPDATE element_proposition SET
-        statut_disponibilite = ?,
-        verifie_par = ?,
+        statut_disponibilite = $1,
+        verifie_par = $2,
         verifie_le = NOW()
-      WHERE id = ?
+      WHERE id = $3
     `, [statut_disponibilite, req.utilisateur.id, elementId]);
 
     res.json({ message: 'Ligne mise à jour' });
