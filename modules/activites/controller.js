@@ -5,7 +5,7 @@ const { pool } = require('../../config/db');
 async function getAllActivites(req, res) {
   try {
     // 1. Récupérer toutes les activités
-    const [activites] = await pool.query(`
+    const result = await pool.query(`
       SELECT a.*, l.nom AS lieu_nom
       FROM activite a
       JOIN lieu l ON a.lieu_id = l.id
@@ -13,15 +13,16 @@ async function getAllActivites(req, res) {
       ORDER BY a.nom
     `);
 
+    const activites = result.rows;
+
     // 2. Pour chaque activité, récupérer toutes ses photos
     for (const act of activites) {
-      const [photos] = await pool.query(
-        'SELECT fichier FROM photo WHERE activite_id = ?', 
+      const photoResult = await pool.query(
+        'SELECT fichier FROM photo WHERE activite_id = $1', 
         [act.id]
       );
       
-      // 👇 MODIFICATION ICI : On utilise directement l'URL Cloudinary stockée en base
-      act.photos_urls = photos.map(p => p.fichier);
+      act.photos_urls = photoResult.rows.map(p => p.fichier);
     }
 
     res.json(activites);
@@ -35,23 +36,23 @@ async function getAllActivites(req, res) {
 async function getActiviteById(req, res) {
   try {
     const { id } = req.params;
-    const [rows] = await pool.query(`
+    const result = await pool.query(`
       SELECT a.*, l.nom AS lieu_nom
       FROM activite a
       JOIN lieu l ON a.lieu_id = l.id
-      WHERE a.id = ?
+      WHERE a.id = $1
     `, [id]);
 
-    if (rows.length === 0) {
+    if (result.rows.length === 0) {
       return res.status(404).json({ error: 'Activité non trouvée' });
     }
 
-    const [tarifs] = await pool.query(
-      'SELECT * FROM tarif WHERE activite_id = ?',
+    const tarifsResult = await pool.query(
+      'SELECT * FROM tarif WHERE activite_id = $1',
       [id]
     );
 
-    res.json({ ...rows[0], tarifs });
+    res.json({ ...result.rows[0], tarifs: tarifsResult.rows });
   } catch (error) {
     console.error('Erreur getActiviteById :', error);
     res.status(500).json({ error: 'Erreur serveur' });
@@ -72,13 +73,15 @@ async function createActivite(req, res) {
       return res.status(400).json({ error: 'Champs obligatoires manquants' });
     }
 
-    const [result] = await pool.query(`
+    // ✅ PostgreSQL : RETURNING id pour récupérer l'ID créé
+    const result = await pool.query(`
       INSERT INTO activite (
         nom, description, categorie, lieu_id, duree_min,
         creneaux, plage_debut, plage_fin,
         age_min, age_max, effectif_min, effectif_max,
         dependance_meteo, inclus, non_inclus, statut_actif
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)
+      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, 1)
+      RETURNING id
     `, [
       nom, description, categorie, lieu_id, duree_min,
       creneaux, plage_debut, plage_fin,
@@ -88,7 +91,7 @@ async function createActivite(req, res) {
 
     res.status(201).json({ 
       message: 'Activité créée', 
-      id: result.insertId 
+      id: result.rows[0].id 
     });
   } catch (error) {
     console.error('Erreur createActivite :', error);
@@ -107,13 +110,13 @@ async function updateActivite(req, res) {
       dependance_meteo, inclus, non_inclus
     } = req.body;
 
-    const [result] = await pool.query(`
+    const result = await pool.query(`
       UPDATE activite SET
-        nom = ?, description = ?, categorie = ?, lieu_id = ?, duree_min = ?,
-        creneaux = ?, plage_debut = ?, plage_fin = ?,
-        age_min = ?, age_max = ?, effectif_min = ?, effectif_max = ?,
-        dependance_meteo = ?, inclus = ?, non_inclus = ?
-      WHERE id = ?
+        nom = $1, description = $2, categorie = $3, lieu_id = $4, duree_min = $5,
+        creneaux = $6, plage_debut = $7, plage_fin = $8,
+        age_min = $9, age_max = $10, effectif_min = $11, effectif_max = $12,
+        dependance_meteo = $13, inclus = $14, non_inclus = $15
+      WHERE id = $16
     `, [
       nom, description, categorie, lieu_id, duree_min,
       creneaux, plage_debut, plage_fin,
@@ -121,7 +124,8 @@ async function updateActivite(req, res) {
       dependance_meteo || 0, inclus, non_inclus, id
     ]);
 
-    if (result.affectedRows === 0) {
+    // ✅ PostgreSQL : rowCount au lieu de affectedRows
+    if (result.rowCount === 0) {
       return res.status(404).json({ error: 'Activité non trouvée' });
     }
 
@@ -138,7 +142,7 @@ async function desactiverActivite(req, res) {
     const { id } = req.params;
 
     await pool.query(
-      'UPDATE activite SET statut_actif = 0 WHERE id = ?',
+      'UPDATE activite SET statut_actif = 0 WHERE id = $1',
       [id]
     );
 
@@ -149,7 +153,7 @@ async function desactiverActivite(req, res) {
         SELECT DISTINCT jc.circuit_id
         FROM jour_circuit jc
         JOIN element_jour ej ON ej.jour_circuit_id = jc.id
-        WHERE ej.activite_id = ?
+        WHERE ej.activite_id = $1
       )
     `, [id]);
 
