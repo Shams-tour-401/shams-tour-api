@@ -4,13 +4,13 @@ const { pool } = require('../../config/db');
 // GET /api/prestataires - Liste tous les prestataires
 async function getAllPrestataires(req, res) {
   try {
-    const [rows] = await pool.query(`
+    const result = await pool.query(`
       SELECT p.*,
         (SELECT COUNT(*) FROM dependance d WHERE d.prestataire_lie_id = p.id) AS nb_dependances
       FROM prestataire p
       ORDER BY p.nom
     `);
-    res.json(rows);
+    res.json(result.rows);
   } catch (error) {
     console.error('Erreur getAllPrestataires :', error);
     res.status(500).json({ error: 'Erreur serveur' });
@@ -21,16 +21,16 @@ async function getAllPrestataires(req, res) {
 async function getPrestataireById(req, res) {
   try {
     const { id } = req.params;
-    const [rows] = await pool.query(
-      'SELECT * FROM prestataire WHERE id = ?',
+    const result = await pool.query(
+      'SELECT * FROM prestataire WHERE id = $1',
       [id]
     );
 
-    if (rows.length === 0) {
+    if (result.rows.length === 0) {
       return res.status(404).json({ error: 'Prestataire non trouvé' });
     }
 
-    res.json(rows[0]);
+    res.json(result.rows[0]);
   } catch (error) {
     console.error('Erreur getPrestataireById :', error);
     res.status(500).json({ error: 'Erreur serveur' });
@@ -46,9 +46,10 @@ async function createPrestataire(req, res) {
       return res.status(400).json({ error: 'Le nom est obligatoire' });
     }
 
-    const [result] = await pool.query(`
+    const result = await pool.query(`
       INSERT INTO prestataire (nom, telephones, notes, statut)
-      VALUES (?, ?, ?, ?)
+      VALUES ($1, $2, $3, $4)
+      RETURNING id
     `, [
       nom,
       telephones || null,
@@ -58,7 +59,7 @@ async function createPrestataire(req, res) {
 
     res.status(201).json({
       message: 'Prestataire créé',
-      id: result.insertId
+      id: result.rows[0].id
     });
   } catch (error) {
     console.error('Erreur createPrestataire :', error);
@@ -72,13 +73,13 @@ async function updatePrestataire(req, res) {
     const { id } = req.params;
     const { nom, telephones, notes, statut } = req.body;
 
-    const [result] = await pool.query(`
+    const result = await pool.query(`
       UPDATE prestataire SET
-        nom = ?, telephones = ?, notes = ?, statut = ?
-      WHERE id = ?
+        nom = $1, telephones = $2, notes = $3, statut = $4
+      WHERE id = $5
     `, [nom, telephones, notes, statut, id]);
 
-    if (result.affectedRows === 0) {
+    if (result.rowCount === 0) {
       return res.status(404).json({ error: 'Prestataire non trouvé' });
     }
 
@@ -94,8 +95,9 @@ async function desactiverPrestataire(req, res) {
   try {
     const { id } = req.params;
 
+    // ✅ Correction : guillemets simples pour 'inactif'
     await pool.query(
-      'UPDATE prestataire SET statut = "inactif" WHERE id = ?',
+      "UPDATE prestataire SET statut = 'inactif' WHERE id = $1",
       [id]
     );
 
