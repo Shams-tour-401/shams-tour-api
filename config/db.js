@@ -1,13 +1,15 @@
 // config/db.js
 const { Pool } = require('pg');
+const fs = require('fs');
+const path = require('path');
 require('dotenv').config();
 
-// On prépare la configuration
 const pool = new Pool({
-  connectionString: process.env.DATABASE_URL,
-  // Aiven exige SSL, on l'active avec rejectUnauthorized: false
+  // ⚠️ L'URL sur Render NE DOIT PAS contenir ?sslmode=require
+  connectionString: process.env.DATABASE_URL, 
   ssl: {
-    rejectUnauthorized: false
+    rejectUnauthorized: true,
+    ca: fs.readFileSync(path.join(__dirname, '..', 'certs', 'ca.pem')).toString(),
   }
 });
 
