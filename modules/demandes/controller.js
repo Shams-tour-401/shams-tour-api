@@ -39,25 +39,22 @@ async function creerDemande(req, res) {
       cle_envoi
     } = req.body;
 
-    // Validation
     if (!destination_id || !date_depart || !nombre_jours || !adultes || !nom_client || !telephone || !cle_envoi) {
-      return res.status(400).json({ 
-        error: 'Champs obligatoires manquants' 
-      });
+      return res.status(400).json({ error: 'Champs obligatoires manquants' });
     }
 
-    // Idempotence : vérifier si la clé d'envoi existe déjà (RR-02)
-    const [existante] = await pool.query(
-      'SELECT * FROM demande WHERE cle_envoi = ?',
+    // Idempotence
+    const existante = await pool.query(
+      'SELECT * FROM demande WHERE cle_envoi = $1',
       [cle_envoi]
     );
 
-    if (existante.length > 0) {
+    if (existante.rows.length > 0) {
       return res.json({
         message: 'Demande déjà enregistrée',
-        reference: existante[0].reference,
-        jeton_suivi: existante[0].jeton_suivi,
-        id: existante[0].id
+        reference: existante.rows[0].reference,
+        jeton_suivi: existante.rows[0].jeton_suivi,
+        id: existante.rows[0].id
       });
     }
 
@@ -68,18 +65,17 @@ async function creerDemande(req, res) {
 
     while (!referenceUnique && tentatives < 10) {
       reference = genererReference();
-      const [check] = await pool.query(
-        'SELECT id FROM demande WHERE reference = ?',
+      const check = await pool.query(
+        'SELECT id FROM demande WHERE reference = $1',
         [reference]
       );
-      if (check.length === 0) referenceUnique = true;
+      if (check.rows.length === 0) referenceUnique = true;
       tentatives++;
     }
 
     jeton = genererJeton();
 
-    // Insérer la demande
-    const [result] = await pool.query(`
+    const result = await pool.query(`
       INSERT INTO demande (
         reference, jeton_suivi, cle_envoi, statut,
         destination_id, date_depart, nombre_jours,
@@ -87,7 +83,8 @@ async function creerDemande(req, res) {
         profil, envies, rythme,
         budget, budget_type,
         nom_client, telephone, creneau_rappel, commentaire
-      ) VALUES (?, ?, ?, 'demande_recue', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ) VALUES ($1, $2, $3, 'demande_recue', $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18)
+      RETURNING id
     `, [
       reference, jeton, cle_envoi,
       destination_id, date_depart, nombre_jours,
@@ -97,12 +94,11 @@ async function creerDemande(req, res) {
       nom_client, telephone, creneau_rappel, commentaire
     ]);
 
-    const demandeId = result.insertId;
+    const demandeId = result.rows[0].id;
 
-    // Créer un événement dans le journal
     await pool.query(`
       INSERT INTO evenement (demande_id, type, detail)
-      VALUES (?, 'statut', 'Demande reçue')
+      VALUES ($1, 'statut', 'Demande reçue')
     `, [demandeId]);
 
     res.status(201).json({
@@ -119,34 +115,30 @@ async function creerDemande(req, res) {
   }
 }
 
-// GET /api/demandes/suivi/:jeton - Suivi par jeton (VOY-06)
+// GET /api/demandes/suivi/:jeton
 async function getDemandeByJeton(req, res) {
   try {
     const { jeton } = req.params;
-    const [rows] = await pool.query(`
+    const result = await pool.query(`
       SELECT d.*, dest.nom AS destination_nom
       FROM demande d
       JOIN destination dest ON d.destination_id = dest.id
-      WHERE d.jeton_suivi = ?
+      WHERE d.jeton_suivi = $1
     `, [jeton]);
 
-    if (rows.length === 0) {
+    if (result.rows.length === 0) {
       return res.status(404).json({ error: 'Demande non trouvée' });
     }
 
-    const demande = rows[0];
-
-    // Masquer le téléphone
+    const demande = result.rows[0];
     demande.telephone = masquerTelephone(demande.telephone);
 
-    // Récupérer les propositions
-    const [propositions] = await pool.query(`
+    const propositions = await pool.query(`
       SELECT * FROM proposition
-      WHERE demande_id = ?
+      WHERE demande_id = $1
       ORDER BY numero_version DESC
     `, [demande.id]);
 
-    // Statut en langage clair
     const statutsTraduits = {
       'demande_recue': 'Demande reçue',
       'a_contacter': 'Nous allons vous appeler',
@@ -159,7 +151,7 @@ async function getDemandeByJeton(req, res) {
     res.json({
       ...demande,
       statut_libelle: statutsTraduits[demande.statut] || demande.statut,
-      propositions
+      propositions: propositions.rows
     });
 
   } catch (error) {
@@ -168,14 +160,12 @@ async function getDemandeByJeton(req, res) {
   }
 }
 
-// Masquer un numéro de téléphone
 function masquerTelephone(tel) {
   if (!tel) return '';
   if (tel.length <= 6) return '••••••';
   return tel.substring(0, 4) + ' ••• ••• ' + tel.substring(tel.length - 3);
 }
 
-// GET /api/demandes - Liste des demandes (admin)
 // GET /api/demandes - Liste des demandes (admin)
 async function getAllDemandes(req, res) {
   try {
@@ -190,12 +180,12 @@ async function getAllDemandes(req, res) {
     const conditions = [];
 
     if (statut) {
-      conditions.push('d.statut = ?');
+      conditions.push(`d.statut = $${params.length + 1}`);
       params.push(statut);
     }
 
     if (conseiller_id) {
-      conditions.push('d.conseiller_id = ?');
+      conditions.push(`d.conseiller_id = $${params.length + 1}`);
       params.push(conseiller_id);
     }
 
@@ -205,9 +195,9 @@ async function getAllDemandes(req, res) {
 
     query += ' ORDER BY d.date_creation DESC';
 
-    const [rows] = await pool.query(query, params);
+    const result = await pool.query(query, params);
+    const rows = result.rows;
 
-    // Détecter les doublons pour chaque demande
     for (const demande of rows) {
       const doublons = await detecterDoublons(demande);
       demande.doublons = doublons;
@@ -222,17 +212,17 @@ async function getAllDemandes(req, res) {
   }
 }
 
-// Détecter les doublons pour une demande
+// Détecter les doublons
 async function detecterDoublons(demande) {
   try {
-    const [doublons] = await pool.query(`
+    const result = await pool.query(`
       SELECT id, reference, date_depart, date_creation, statut
       FROM demande
-      WHERE id != ?
-        AND telephone = ?
-        AND destination_id = ?
-        AND ABS(DATEDIFF(date_depart, ?)) <= 3
-        AND DATEDIFF(date_creation, ?) BETWEEN -7 AND 7
+      WHERE id != $1
+        AND telephone = $2
+        AND destination_id = $3
+        AND ABS(EXTRACT(DAY FROM (date_depart - $4::date))) <= 3
+        AND EXTRACT(DAY FROM (date_creation - $5::timestamp)) BETWEEN -7 AND 7
         AND statut != 'annulee'
       ORDER BY date_creation DESC
     `, [
@@ -243,79 +233,74 @@ async function detecterDoublons(demande) {
       demande.date_creation
     ]);
 
-    return doublons;
+    return result.rows;
   } catch (error) {
     console.error('Erreur detecterDoublons :', error);
     return [];
   }
 }
 
-// GET /api/demandes/:id - Détail d'une demande (admin)
+// GET /api/demandes/:id
 async function getDemandeById(req, res) {
   try {
     const { id } = req.params;
-    const [rows] = await pool.query(`
+    const result = await pool.query(`
       SELECT d.*, dest.nom AS destination_nom, u.nom_complet AS conseiller_nom
       FROM demande d
       JOIN destination dest ON d.destination_id = dest.id
       LEFT JOIN utilisateur u ON d.conseiller_id = u.id
-      WHERE d.id = ?
+      WHERE d.id = $1
     `, [id]);
 
-    if (rows.length === 0) {
+    if (result.rows.length === 0) {
       return res.status(404).json({ error: 'Demande non trouvée' });
     }
 
-    const demande = rows[0];
+    const demande = result.rows[0];
 
-    // Récupérer les événements
-    const [evenements] = await pool.query(`
+    const evenements = await pool.query(`
       SELECT e.*, u.nom_complet AS auteur_nom
       FROM evenement e
       LEFT JOIN utilisateur u ON e.auteur_id = u.id
-      WHERE e.demande_id = ?
+      WHERE e.demande_id = $1
       ORDER BY e.date_evenement DESC
     `, [demande.id]);
 
-    // Compter les tentatives d'appel
-const [compteurAppels] = await pool.query(`
-  SELECT 
-    COUNT(*) AS total,
-    SUM(CASE WHEN detail LIKE '%abouti%' THEN 1 ELSE 0 END) AS aboutis,
-    SUM(CASE WHEN DATE(date_evenement) = CURDATE() THEN 1 ELSE 0 END) AS aujourd_hui,
-    MAX(date_evenement) AS dernier_appel
-  FROM evenement
-  WHERE demande_id = ? AND type = 'appel'
-`, [demande.id]);
+    const compteurAppels = await pool.query(`
+      SELECT 
+        COUNT(*) AS total,
+        SUM(CASE WHEN detail LIKE '%abouti%' THEN 1 ELSE 0 END) AS aboutis,
+        SUM(CASE WHEN DATE(date_evenement) = CURRENT_DATE THEN 1 ELSE 0 END) AS aujourd_hui,
+        MAX(date_evenement) AS dernier_appel
+      FROM evenement
+      WHERE demande_id = $1 AND type = 'appel'
+    `, [demande.id]);
 
-    // Récupérer les notes
-    const [notes] = await pool.query(`
+    const notes = await pool.query(`
       SELECT n.*, u.nom_complet AS auteur_nom
       FROM note n
       LEFT JOIN utilisateur u ON n.auteur_id = u.id
-      WHERE n.demande_id = ?
+      WHERE n.demande_id = $1
       ORDER BY n.date_creation DESC
     `, [demande.id]);
 
-    // Récupérer les propositions
-    const [propositions] = await pool.query(`
+    const propositions = await pool.query(`
       SELECT * FROM proposition
-      WHERE demande_id = ?
+      WHERE demande_id = $1
       ORDER BY numero_version DESC
     `, [demande.id]);
 
     res.json({
       ...demande,
-      evenements,
-      notes,
-      propositions,
-
-        stats_appels: {
-    total: compteurAppels[0].total || 0,
-    aboutis: compteurAppels[0].aboutis || 0,
-    aujourd_hui: compteurAppels[0].aujourd_hui || 0,
-    dernier_appel: compteurAppels[0].dernier_appel
-  }
+      evenements: evenements.rows,
+      notes: notes.rows,
+      propositions: propositions.rows,
+      stats_appels: {
+        total: compteurAppels.rows[0].total || 0,
+        aboutis: compteurAppels.rows[0].aboutis || 0,
+        aujourd_hui: compteurAppels.rows[0].aujourd_hui || 0,
+        dernier_appel: compteurAppels.rows[0].dernier_appel
+      }
     });
 
   } catch (error) {
@@ -324,13 +309,12 @@ const [compteurAppels] = await pool.query(`
   }
 }
 
-// PUT /api/demandes/:id/statut - Changer le statut (avec règles métier)
+// PUT /api/demandes/:id/statut
 async function changerStatut(req, res) {
   try {
     const { id } = req.params;
     const { statut: nouveauStatut, motif } = req.body;
 
-    // 1. Vérifier le statut valide
     const statutsValides = [
       'demande_recue', 'a_contacter', 'disponibilites_a_verifier',
       'proposition_a_valider', 'confirmee', 'annulee'
@@ -340,25 +324,24 @@ async function changerStatut(req, res) {
       return res.status(400).json({ error: 'Statut invalide' });
     }
 
-    // 2. Récupérer la demande
-    const [demandes] = await pool.query(
-      'SELECT * FROM demande WHERE id = ?',
+    const demandes = await pool.query(
+      'SELECT * FROM demande WHERE id = $1',
       [id]
     );
 
-    if (demandes.length === 0) {
+    if (demandes.rows.length === 0) {
       return res.status(404).json({ error: 'Demande non trouvée' });
     }
 
-    const demande = demandes[0];
+    const demande = demandes.rows[0];
     const ancienStatut = demande.statut;
 
-    // 3. Vérifier les règles de transition
     const erreurs = await verifierReglesTransition(
       demande,
       ancienStatut,
       nouveauStatut,
-      req.utilisateur
+      req.utilisateur,
+      motif
     );
 
     if (erreurs.length > 0) {
@@ -368,21 +351,18 @@ async function changerStatut(req, res) {
       });
     }
 
-    // 4. Motif obligatoire pour annulation
     if (nouveauStatut === 'annulee' && (!motif || motif.trim() === '')) {
       return res.status(400).json({ error: 'Motif obligatoire pour une annulation' });
     }
 
-    // 5. Mettre à jour
     await pool.query(
-      'UPDATE demande SET statut = ? WHERE id = ?',
+      'UPDATE demande SET statut = $1 WHERE id = $2',
       [nouveauStatut, id]
     );
 
-    // 6. Enregistrer l'événement
     await pool.query(`
       INSERT INTO evenement (demande_id, type, auteur_id, detail)
-      VALUES (?, 'statut', ?, ?)
+      VALUES ($1, 'statut', $2, $3)
     `, [
       id,
       req.utilisateur.id,
@@ -402,123 +382,117 @@ async function changerStatut(req, res) {
 }
 
 // Vérifier les règles de transition
-async function verifierReglesTransition(demande, ancienStatut, nouveauStatut, utilisateur) {
+async function verifierReglesTransition(demande, ancienStatut, nouveauStatut, utilisateur, motif) {
   const erreurs = [];
 
-  // Règle 1 : Confirmer ou annuler une demande confirmée → admin uniquement
   if (ancienStatut === 'confirmee' && utilisateur.role !== 'administrateur') {
     if (nouveauStatut === 'annulee') {
       erreurs.push('Seul un administrateur peut annuler une demande confirmée');
     }
   }
 
-  // Règle 2 : a_contacter → disponibilites_a_verifier : au moins 1 appel abouti
   if (ancienStatut === 'a_contacter' && nouveauStatut === 'disponibilites_a_verifier') {
-    const [appels] = await pool.query(`
+    const appels = await pool.query(`
       SELECT id FROM evenement
-      WHERE demande_id = ?
+      WHERE demande_id = $1
         AND type = 'appel'
         AND detail LIKE '%abouti%'
     `, [demande.id]);
 
-    if (appels.length === 0) {
+    if (appels.rows.length === 0) {
       erreurs.push('Au moins un appel abouti doit être enregistré avant de vérifier les disponibilités');
     }
   }
 
-  // Règle 3 : disponibilites_a_verifier → proposition_a_valider : version existe + toutes lignes cochées
   if (ancienStatut === 'disponibilites_a_verifier' && nouveauStatut === 'proposition_a_valider') {
-    const [propositions] = await pool.query(`
+    const propositions = await pool.query(`
       SELECT id FROM proposition
-      WHERE demande_id = ?
+      WHERE demande_id = $1
       ORDER BY numero_version DESC
       LIMIT 1
     `, [demande.id]);
 
-    if (propositions.length === 0) {
+    if (propositions.rows.length === 0) {
       erreurs.push('Aucune proposition n\'existe encore');
     } else {
-      const [lignesNonVerifiees] = await pool.query(`
+      const lignesNonVerifiees = await pool.query(`
         SELECT COUNT(*) AS nb FROM element_proposition
-        WHERE proposition_id = ?
+        WHERE proposition_id = $1
           AND statut_disponibilite = 'a_verifier'
-      `, [propositions[0].id]);
+      `, [propositions.rows[0].id]);
 
-      if (lignesNonVerifiees[0].nb > 0) {
-        erreurs.push(`${lignesNonVerifiees[0].nb} ligne(s) de proposition encore à vérifier`);
+      if (parseInt(lignesNonVerifiees.rows[0].nb) > 0) {
+        erreurs.push(`${lignesNonVerifiees.rows[0].nb} ligne(s) de proposition encore à vérifier`);
       }
     }
   }
 
-  // Règle 4 : proposition_a_valider → confirmee : accord client sur dernière version
   if (ancienStatut === 'proposition_a_valider' && nouveauStatut === 'confirmee') {
-    const [propositions] = await pool.query(`
+    const propositions = await pool.query(`
       SELECT * FROM proposition
-      WHERE demande_id = ?
+      WHERE demande_id = $1
       ORDER BY numero_version DESC
       LIMIT 1
     `, [demande.id]);
 
-    if (propositions.length === 0) {
+    if (propositions.rows.length === 0) {
       erreurs.push('Aucune proposition à valider');
-    } else if (!propositions[0].accord_date) {
+    } else if (!propositions.rows[0].accord_date) {
       erreurs.push('L\'accord du client n\'est pas encore enregistré');
     }
   }
 
-  // Règle 5 : disponibilites_a_verifier → confirmee : seulement si version 1 inchangée
   if (ancienStatut === 'disponibilites_a_verifier' && nouveauStatut === 'confirmee') {
-    const [propositions] = await pool.query(`
+    const propositions = await pool.query(`
       SELECT * FROM proposition
-      WHERE demande_id = ?
+      WHERE demande_id = $1
       ORDER BY numero_version DESC
       LIMIT 1
     `, [demande.id]);
 
-    if (propositions.length === 0) {
+    if (propositions.rows.length === 0) {
       erreurs.push('Aucune proposition n\'existe');
-    } else if (!propositions[0].accord_date) {
+    } else if (!propositions.rows[0].accord_date) {
       erreurs.push('L\'accord du client n\'est pas enregistré');
     }
 
-    const [lignesNonVerifiees] = await pool.query(`
+    const lignesNonVerifiees = await pool.query(`
       SELECT COUNT(*) AS nb FROM element_proposition
-      WHERE proposition_id = ?
+      WHERE proposition_id = $1
         AND statut_disponibilite = 'a_verifier'
-    `, [propositions[0]?.id || 0]);
+    `, [propositions.rows[0]?.id || 0]);
 
-    if (lignesNonVerifiees[0].nb > 0) {
+    if (parseInt(lignesNonVerifiees.rows[0].nb) > 0) {
       erreurs.push('Toutes les disponibilités doivent être cochées');
     }
   }
 
-  // Règle 6 : Annulation "injoignable" → 3 tentatives sur 2 jours
-if (nouveauStatut === 'annulee' && motif === 'injoignable') {
-  const [appels] = await pool.query(`
-    SELECT 
-      COUNT(DISTINCT DATE(date_evenement)) AS jours_differents,
-      COUNT(*) AS total_tentatives
-    FROM evenement
-    WHERE demande_id = ? 
-      AND type = 'appel'
-      AND date_evenement >= DATE_SUB(NOW(), INTERVAL 2 DAY)
-  `, [demande.id]);
+  if (nouveauStatut === 'annulee' && motif === 'injoignable') {
+    const appels = await pool.query(`
+      SELECT 
+        COUNT(DISTINCT DATE(date_evenement)) AS jours_differents,
+        COUNT(*) AS total_tentatives
+      FROM evenement
+      WHERE demande_id = $1 
+        AND type = 'appel'
+        AND date_evenement >= (NOW() - INTERVAL '2 days')
+    `, [demande.id]);
 
-  const jours = appels[0].jours_differents || 0;
-  const total = appels[0].total_tentatives || 0;
+    const jours = parseInt(appels.rows[0].jours_differents) || 0;
+    const total = parseInt(appels.rows[0].total_tentatives) || 0;
 
-  if (jours < 2 || total < 3) {
-    erreurs.push(
-      `Annulation "injoignable" impossible : ${total} tentative(s) sur ${jours} jour(s) ` +
-      `(minimum requis : 3 tentatives sur 2 jours différents)`
-    );
+    if (jours < 2 || total < 3) {
+      erreurs.push(
+        `Annulation "injoignable" impossible : ${total} tentative(s) sur ${jours} jour(s) ` +
+        `(minimum requis : 3 tentatives sur 2 jours différents)`
+      );
+    }
   }
-}
 
   return erreurs;
 }
 
-// POST /api/demandes/:id/notes - Ajouter une note
+// POST /api/demandes/:id/notes
 async function ajouterNote(req, res) {
   try {
     const { id } = req.params;
@@ -528,31 +502,29 @@ async function ajouterNote(req, res) {
       return res.status(400).json({ error: 'Le texte de la note est obligatoire' });
     }
 
-    // Vérifier que la demande existe
-    const [demandes] = await pool.query(
-      'SELECT id FROM demande WHERE id = ?',
+    const demandes = await pool.query(
+      'SELECT id FROM demande WHERE id = $1',
       [id]
     );
 
-    if (demandes.length === 0) {
+    if (demandes.rows.length === 0) {
       return res.status(404).json({ error: 'Demande non trouvée' });
     }
 
-    // Insérer la note
-    const [result] = await pool.query(`
+    const result = await pool.query(`
       INSERT INTO note (demande_id, texte, auteur_id)
-      VALUES (?, ?, ?)
+      VALUES ($1, $2, $3)
+      RETURNING id
     `, [id, texte.trim(), req.utilisateur.id]);
 
-    // Enregistrer l'événement
     await pool.query(`
       INSERT INTO evenement (demande_id, type, auteur_id, detail)
-      VALUES (?, 'note', ?, ?)
+      VALUES ($1, 'note', $2, $3)
     `, [id, req.utilisateur.id, 'Note ajoutée']);
 
     res.status(201).json({
       message: 'Note ajoutée',
-      id: result.insertId
+      id: result.rows[0].id
     });
   } catch (error) {
     console.error('Erreur ajouterNote :', error);
@@ -560,7 +532,7 @@ async function ajouterNote(req, res) {
   }
 }
 
-// POST /api/demandes/:id/appels - Enregistrer un appel
+// POST /api/demandes/:id/appels
 async function enregistrerAppel(req, res) {
   try {
     const { id } = req.params;
@@ -570,25 +542,26 @@ async function enregistrerAppel(req, res) {
       return res.status(400).json({ error: 'Le résultat de l\'appel est obligatoire' });
     }
 
-    const [demandes] = await pool.query(
-      'SELECT id FROM demande WHERE id = ?',
+    const demandes = await pool.query(
+      'SELECT id FROM demande WHERE id = $1',
       [id]
     );
 
-    if (demandes.length === 0) {
+    if (demandes.rows.length === 0) {
       return res.status(404).json({ error: 'Demande non trouvée' });
     }
 
     const detail = `Appel (${resultat})${resume ? ' - ' + resume : ''}`;
 
-    const [result] = await pool.query(`
+    const result = await pool.query(`
       INSERT INTO evenement (demande_id, type, auteur_id, detail)
-      VALUES (?, 'appel', ?, ?)
+      VALUES ($1, 'appel', $2, $3)
+      RETURNING id
     `, [id, req.utilisateur.id, detail]);
 
     res.status(201).json({
       message: 'Appel enregistré',
-      id: result.insertId
+      id: result.rows[0].id
     });
   } catch (error) {
     console.error('Erreur enregistrerAppel :', error);
@@ -596,23 +569,22 @@ async function enregistrerAppel(req, res) {
   }
 }
 
-// GET /api/demandes/suivi/ref/:reference - Suivi par référence
+// GET /api/demandes/suivi/ref/:reference
 async function getDemandeByReference(req, res) {
   try {
     const { reference } = req.params;
-    const [rows] = await pool.query(`
+    const result = await pool.query(`
       SELECT d.*, dest.nom AS destination_nom
       FROM demande d
       JOIN destination dest ON d.destination_id = dest.id
-      WHERE d.reference = ?
+      WHERE d.reference = $1
     `, [reference]);
 
-    if (rows.length === 0) {
+    if (result.rows.length === 0) {
       return res.status(404).json({ error: 'Demande non trouvée' });
     }
 
-    const demande = rows[0];
-    // Masquer le téléphone
+    const demande = result.rows[0];
     demande.telephone = demande.telephone.substring(0, 4) + ' ••• ••• ' + demande.telephone.slice(-3);
 
     const statutsTraduits = {
