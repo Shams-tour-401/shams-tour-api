@@ -3,7 +3,7 @@ const { pool } = require('../../config/db');
 
 async function getAllDestinations(req, res) {
   try {
-    const [rows] = await pool.query(`
+    const result = await pool.query(`
       SELECT d.*,
         (SELECT COUNT(*) FROM circuit c WHERE c.statut = 'publie') AS nb_circuits,
         (SELECT COUNT(*) FROM activite a 
@@ -12,7 +12,7 @@ async function getAllDestinations(req, res) {
       FROM destination d
       ORDER BY d.nom
     `);
-    res.json(rows);
+    res.json(result.rows);
   } catch (error) {
     console.error('Erreur getAllDestinations :', error);
     res.status(500).json({ error: 'Erreur serveur' });
@@ -22,24 +22,24 @@ async function getAllDestinations(req, res) {
 async function getDestinationById(req, res) {
   try {
     const { id } = req.params;
-    const [rows] = await pool.query(
-      'SELECT * FROM destination WHERE id = ?',
+    const result = await pool.query(
+      'SELECT * FROM destination WHERE id = $1',
       [id]
     );
 
-    if (rows.length === 0) {
+    if (result.rows.length === 0) {
       return res.status(404).json({ error: 'Destination non trouvée' });
     }
 
-    const [activites] = await pool.query(`
+    const activitesResult = await pool.query(`
       SELECT a.id, a.nom, a.duree_min, a.categorie
       FROM activite a
       JOIN lieu l ON a.lieu_id = l.id
-      WHERE l.destination_id = ? AND a.statut_actif = 1
+      WHERE l.destination_id = $1 AND a.statut_actif = 1
       ORDER BY a.nom
     `, [id]);
 
-    res.json({ ...rows[0], activites });
+    res.json({ ...result.rows[0], activites: activitesResult.rows });
   } catch (error) {
     console.error('Erreur getDestinationById :', error);
     res.status(500).json({ error: 'Erreur serveur' });
@@ -54,9 +54,10 @@ async function createDestination(req, res) {
       return res.status(400).json({ error: 'Le nom est obligatoire' });
     }
 
-    const [result] = await pool.query(`
+    const result = await pool.query(`
       INSERT INTO destination (nom, statut_actif, fenetre_debut, fenetre_fin, texte_accueil)
-      VALUES (?, ?, ?, ?, ?)
+      VALUES ($1, $2, $3, $4, $5)
+      RETURNING id
     `, [
       nom,
       statut_actif !== undefined ? statut_actif : 1,
@@ -65,7 +66,7 @@ async function createDestination(req, res) {
       texte_accueil || null
     ]);
 
-    res.status(201).json({ message: 'Destination créée', id: result.insertId });
+    res.status(201).json({ message: 'Destination créée', id: result.rows[0].id });
   } catch (error) {
     console.error('Erreur createDestination :', error);
     res.status(500).json({ error: 'Erreur serveur' });
@@ -77,13 +78,13 @@ async function updateDestination(req, res) {
     const { id } = req.params;
     const { nom, statut_actif, fenetre_debut, fenetre_fin, texte_accueil } = req.body;
 
-    const [result] = await pool.query(`
+    const result = await pool.query(`
       UPDATE destination SET
-        nom = ?, statut_actif = ?, fenetre_debut = ?, fenetre_fin = ?, texte_accueil = ?
-      WHERE id = ?
+        nom = $1, statut_actif = $2, fenetre_debut = $3, fenetre_fin = $4, texte_accueil = $5
+      WHERE id = $6
     `, [nom, statut_actif, fenetre_debut, fenetre_fin, texte_accueil, id]);
 
-    if (result.affectedRows === 0) {
+    if (result.rowCount === 0) {
       return res.status(404).json({ error: 'Destination non trouvée' });
     }
 
