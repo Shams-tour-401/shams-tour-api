@@ -4,13 +4,13 @@ const { pool } = require('../../config/db');
 // GET /api/circuits - Liste tous les circuits
 async function getAllCircuits(req, res) {
   try {
-    const [rows] = await pool.query(`
+    const result = await pool.query(`
       SELECT c.*, d.nom AS destination_nom
       FROM circuit c
       JOIN destination d ON d.id = 1
       ORDER BY c.duree_jours, c.nom
     `);
-    res.json(rows);
+    res.json(result.rows);
   } catch (error) {
     console.error('Erreur getAllCircuits :', error);
     res.status(500).json({ error: 'Erreur serveur' });
@@ -21,13 +21,14 @@ async function getAllCircuits(req, res) {
 async function getCircuitById(req, res) {
   try {
     const { id } = req.params;
-    const [circuitRows] = await pool.query('SELECT * FROM circuit WHERE id = ?', [id]);
-    if (circuitRows.length === 0) return res.status(404).json({ error: 'Circuit non trouvé' });
+    const circuitResult = await pool.query('SELECT * FROM circuit WHERE id = $1', [id]);
+    if (circuitResult.rows.length === 0) return res.status(404).json({ error: 'Circuit non trouvé' });
 
-    const [jours] = await pool.query('SELECT * FROM jour_circuit WHERE circuit_id = ? ORDER BY position', [id]);
+    const joursResult = await pool.query('SELECT * FROM jour_circuit WHERE circuit_id = $1 ORDER BY position', [id]);
+    const jours = joursResult.rows;
 
     for (const jour of jours) {
-      const [elements] = await pool.query(`
+      const elementsResult = await pool.query(`
         SELECT 
           ej.*, 
           a.nom AS activite_nom, 
@@ -39,13 +40,13 @@ async function getCircuitById(req, res) {
            LIMIT 1) AS prix_vente
         FROM element_jour ej
         LEFT JOIN activite a ON ej.activite_id = a.id
-        WHERE ej.jour_circuit_id = ?
+        WHERE ej.jour_circuit_id = $1
         ORDER BY ej.position
       `, [jour.id]);
-      jour.elements = elements;
+      jour.elements = elementsResult.rows;
     }
 
-    res.json({ ...circuitRows[0], jours });
+    res.json({ ...circuitResult.rows[0], jours });
   } catch (error) {
     console.error('Erreur getCircuitById :', error);
     res.status(500).json({ error: 'Erreur serveur' });
@@ -64,24 +65,25 @@ async function createCircuit(req, res) {
       return res.status(400).json({ error: 'Champs obligatoires manquants' });
     }
 
-    const [result] = await pool.query(`
+    const result = await pool.query(`
       INSERT INTO circuit (
         nom, description, duree_jours,
         etiquettes, rythme, profils_adaptes,
         jours_permutables, statut
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, 'brouillon')
+      ) VALUES ($1, $2, $3, $4, $5, $6, $7, 'brouillon')
+      RETURNING id
     `, [
       nom, description, duree_jours,
       etiquettes, rythme || 'equilibre', profils_adaptes,
       jours_permutables || 0
     ]);
 
-    const circuitId = result.insertId;
+    const circuitId = result.rows[0].id;
 
     for (let i = 1; i <= duree_jours; i++) {
       await pool.query(`
         INSERT INTO jour_circuit (circuit_id, position, titre)
-        VALUES (?, ?, ?)
+        VALUES ($1, $2, $3)
       `, [circuitId, i, `Jour ${i}`]);
     }
 
@@ -104,19 +106,19 @@ async function updateCircuit(req, res) {
       etiquettes, rythme, profils_adaptes, jours_permutables
     } = req.body;
 
-    const [result] = await pool.query(`
+    const result = await pool.query(`
       UPDATE circuit SET
-        nom = ?, description = ?, duree_jours = ?,
-        etiquettes = ?, rythme = ?, profils_adaptes = ?,
-        jours_permutables = ?
-      WHERE id = ?
+        nom = $1, description = $2, duree_jours = $3,
+        etiquettes = $4, rythme = $5, profils_adaptes = $6,
+        jours_permutables = $7
+      WHERE id = $8
     `, [
       nom, description, duree_jours,
       etiquettes, rythme, profils_adaptes,
       jours_permutables || 0, id
     ]);
 
-    if (result.affectedRows === 0) {
+    if (result.rowCount === 0) {
       return res.status(404).json({ error: 'Circuit non trouvé' });
     }
 
@@ -131,7 +133,7 @@ async function updateCircuit(req, res) {
 async function deleteCircuit(req, res) {
   try {
     const { id } = req.params;
-    await pool.query('DELETE FROM circuit WHERE id = ?', [id]);
+    await pool.query('DELETE FROM circuit WHERE id = $1', [id]);
     res.json({ message: 'Circuit supprimé' });
   } catch (error) {
     console.error('Erreur deleteCircuit :', error);
@@ -144,48 +146,48 @@ async function publierCircuit(req, res) {
   try {
     const { id } = req.params;
 
-    const [circuits] = await pool.query(
-      'SELECT * FROM circuit WHERE id = ?',
+    const circuitsResult = await pool.query(
+      'SELECT * FROM circuit WHERE id = $1',
       [id]
     );
 
-    if (circuits.length === 0) {
+    if (circuitsResult.rows.length === 0) {
       return res.status(404).json({ error: 'Circuit non trouvé' });
     }
 
-    const [jours] = await pool.query(
-      'SELECT * FROM jour_circuit WHERE circuit_id = ? ORDER BY position',
+    const joursResult = await pool.query(
+      'SELECT * FROM jour_circuit WHERE circuit_id = $1 ORDER BY position',
       [id]
     );
 
     const problemes = [];
 
-    for (const jour of jours) {
-      const [elements] = await pool.query(`
+    for (const jour of joursResult.rows) {
+      const elementsResult = await pool.query(`
         SELECT ej.*, a.nom AS activite_nom, a.statut_actif,
                a.duree_min AS activite_duree
         FROM element_jour ej
         LEFT JOIN activite a ON ej.activite_id = a.id
-        WHERE ej.jour_circuit_id = ?
+        WHERE ej.jour_circuit_id = $1
       `, [jour.id]);
 
-      if (elements.length === 0) {
+      if (elementsResult.rows.length === 0) {
         problemes.push(`${jour.titre} : aucun élément`);
       }
 
-      for (const el of elements) {
+      for (const el of elementsResult.rows) {
         if (el.type === 'activite' && el.activite_id) {
           if (!el.statut_actif) {
             problemes.push(`${jour.titre} : activité "${el.activite_nom}" désactivée`);
           }
 
-          const [tarifs] = await pool.query(`
+          const tarifsResult = await pool.query(`
             SELECT id FROM tarif
-            WHERE activite_id = ? AND statut = 'confirme'
+            WHERE activite_id = $1 AND statut = 'confirme'
             LIMIT 1
           `, [el.activite_id]);
 
-          if (tarifs.length === 0) {
+          if (tarifsResult.rows.length === 0) {
             problemes.push(`${jour.titre} : activité "${el.activite_nom}" sans tarif confirmé`);
           }
         }
@@ -204,7 +206,7 @@ async function publierCircuit(req, res) {
     }
 
     await pool.query(
-      "UPDATE circuit SET statut = 'publie' WHERE id = ?",
+      "UPDATE circuit SET statut = 'publie' WHERE id = $1",
       [id]
     );
 
@@ -227,19 +229,20 @@ async function ajouterElement(req, res) {
       return res.status(400).json({ error: 'Type et durée obligatoires' });
     }
 
-    const [maxPos] = await pool.query(
-      'SELECT COALESCE(MAX(position), 0) + 1 AS pos FROM element_jour WHERE jour_circuit_id = ?',
+    const maxPosResult = await pool.query(
+      'SELECT COALESCE(MAX(position), 0) + 1 AS pos FROM element_jour WHERE jour_circuit_id = $1',
       [jourId]
     );
 
-    const position = maxPos[0].pos;
+    const position = maxPosResult.rows[0].pos;
 
-    const [result] = await pool.query(`
+    const result = await pool.query(`
       INSERT INTO element_jour (
         jour_circuit_id, type, activite_id,
         lieu_depart_id, lieu_arrivee_id,
         duree_min, position
-      ) VALUES (?, ?, ?, ?, ?, ?, ?)
+      ) VALUES ($1, $2, $3, $4, $5, $6, $7)
+      RETURNING id
     `, [
       jourId, type, activite_id || null,
       lieu_depart_id || null, lieu_arrivee_id || null,
@@ -248,7 +251,7 @@ async function ajouterElement(req, res) {
 
     res.status(201).json({ 
       message: 'Élément ajouté', 
-      id: result.insertId 
+      id: result.rows[0].id 
     });
   } catch (error) {
     console.error('Erreur ajouterElement :', error);
@@ -260,7 +263,7 @@ async function ajouterElement(req, res) {
 async function supprimerElement(req, res) {
   try {
     const { elementId } = req.params;
-    await pool.query('DELETE FROM element_jour WHERE id = ?', [elementId]);
+    await pool.query('DELETE FROM element_jour WHERE id = $1', [elementId]);
     res.json({ message: 'Élément supprimé' });
   } catch (error) {
     console.error('Erreur supprimerElement :', error);
@@ -289,8 +292,7 @@ async function rechercherCircuits(req, res) {
 
     const reponse = await Promise.all(circuits.map(async (r) => {
       
-      // ✅ CORRECTION APPLIQUÉE ICI : ajout de "jc.position AS jour"
-      const [elements] = await pool.query(`
+      const elementsResult = await pool.query(`
         SELECT 
           ej.*, 
           jc.position AS jour, 
@@ -308,9 +310,11 @@ async function rechercherCircuits(req, res) {
         FROM element_jour ej
         JOIN jour_circuit jc ON ej.jour_circuit_id = jc.id
         LEFT JOIN activite a ON ej.activite_id = a.id
-        WHERE jc.circuit_id = ?
+        WHERE jc.circuit_id = $1
         ORDER BY jc.position, ej.position
       `, [r.circuit.id]);
+      
+      const elements = elementsResult.rows;
 
       const activites = elements
         .filter(e => e.type === 'activite' && e.prix_vente)
