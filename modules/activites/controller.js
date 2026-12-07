@@ -2,11 +2,9 @@
 const { pool } = require('../../config/db');
 
 // GET /api/activites - Liste toutes les activités
-// modules/activites/controller.js
-
 async function getAllActivites(req, res) {
   try {
-    // 1. Récupérer toutes les activités AVEC leur tarif "adulte"
+    // 1. Récupérer toutes les activités avec le tarif Adulte ET Enfant
     const result = await pool.query(`
       SELECT 
         a.*, 
@@ -17,7 +15,14 @@ async function getAllActivites(req, res) {
           WHERE t.activite_id = a.id 
             AND LOWER(t.unite) IN ('par adulte', 'adulte', 'par_adulte')
           LIMIT 1
-        ) AS prix_vente
+        ) AS prix_vente,
+        (
+          SELECT t.prix_vente 
+          FROM tarif t 
+          WHERE t.activite_id = a.id 
+            AND LOWER(t.unite) IN ('par enfant', 'enfant', 'par_enfant')
+          LIMIT 1
+        ) AS prix_enfant
       FROM activite a
       JOIN lieu l ON a.lieu_id = l.id
       WHERE a.statut_actif = 1
@@ -47,8 +52,22 @@ async function getAllActivites(req, res) {
 async function getActiviteById(req, res) {
   try {
     const { id } = req.params;
+    
+    // On récupère l'activité avec le lieu et les prix (adulte/enfant)
     const result = await pool.query(`
-      SELECT a.*, l.nom AS lieu_nom
+      SELECT 
+        a.*, 
+        l.nom AS lieu_nom,
+        (
+          SELECT t.prix_vente FROM tarif t 
+          WHERE t.activite_id = a.id AND LOWER(t.unite) IN ('par adulte', 'adulte', 'par_adulte') 
+          LIMIT 1
+        ) AS prix_vente,
+        (
+          SELECT t.prix_vente FROM tarif t 
+          WHERE t.activite_id = a.id AND LOWER(t.unite) IN ('par enfant', 'enfant', 'par_enfant') 
+          LIMIT 1
+        ) AS prix_enfant
       FROM activite a
       JOIN lieu l ON a.lieu_id = l.id
       WHERE a.id = $1
@@ -58,12 +77,16 @@ async function getActiviteById(req, res) {
       return res.status(404).json({ error: 'Activité non trouvée' });
     }
 
+    // On récupère aussi la liste complète des tarifs pour cet activité (utile pour l'admin)
     const tarifsResult = await pool.query(
       'SELECT * FROM tarif WHERE activite_id = $1',
       [id]
     );
 
-    res.json({ ...result.rows[0], tarifs: tarifsResult.rows });
+    res.json({ 
+      ...result.rows[0], 
+      tarifs: tarifsResult.rows 
+    });
   } catch (error) {
     console.error('Erreur getActiviteById :', error);
     res.status(500).json({ error: 'Erreur serveur' });
