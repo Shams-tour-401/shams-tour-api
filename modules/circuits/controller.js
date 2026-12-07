@@ -379,17 +379,19 @@ async function recalculerPrix(req, res) {
     const { elements, adultes, enfants, ages_enfants } = req.body;
     const { calculerPrix } = require('../moteur/prix');
 
+    // On déduplique les éléments
     const elementsUniques = Array.from(
       new Map(elements.map(e => [e.id, e])).values()
     );
 
+    // ✅ On prépare les activités en séparant bien l'adulte et l'enfant
     const activites = elementsUniques
       .filter(e => e.type === 'activite' && e.prix_vente)
       .map(e => ({
         nom: e.activite_nom,
-        unite: e.unite,
+        unite: e.unite, // 'par_adulte' ou 'par_enfant'
         prix_vente: e.prix_vente,
-        prix_enfant: Math.round(e.prix_vente / 2)
+        prix_enfant: e.prix_enfant // On récupère le vrai prix enfant
       }));
 
     const calcul = calculerPrix({
@@ -397,8 +399,9 @@ async function recalculerPrix(req, res) {
       adultes: adultes || 2,
       enfants: enfants || 0,
       agesEnfants: ages_enfants || [],
-      vehicule: { prix_vente: 200000, capacite: 4 },
-      fraisDossier: 20000
+      // ✅ On ne met le véhicule et les frais QUE si demandé par le mobile
+      vehicule: req.body.inclureVehicule ? { prix_vente: 200000, capacite: 4 } : null,
+      fraisDossier: req.body.inclureFraisDossier ? 20000 : 0
     });
 
     res.json({ nouveau_prix: calcul.total, details: calcul.lignes });
