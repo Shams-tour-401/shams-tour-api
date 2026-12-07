@@ -24,9 +24,14 @@
     "express": "^5.2.1",
     "jsonwebtoken": "^9.0.3",
     "multer": "^2.5.0",
+<<<<<<< HEAD
     "nodemailer": "^10.2.1",
     "openai": "^7.71.0",
     "pg": "^8.13.1"
+=======
+    "pg": "^8.13.1",
+    "nodemailer": "^10.2.1"
+>>>>>>> 5e8062bfb64aedfbb9824b0b9de188d5f39914a8
   },
   "devDependencies": {
     "nodemon": "^3.1.14"
