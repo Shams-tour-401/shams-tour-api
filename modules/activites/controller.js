@@ -2,11 +2,22 @@
 const { pool } = require('../../config/db');
 
 // GET /api/activites - Liste toutes les activités
+// modules/activites/controller.js
+
 async function getAllActivites(req, res) {
   try {
-    // 1. Récupérer toutes les activités
+    // 1. Récupérer toutes les activités AVEC leur tarif "adulte"
     const result = await pool.query(`
-      SELECT a.*, l.nom AS lieu_nom
+      SELECT 
+        a.*, 
+        l.nom AS lieu_nom,
+        (
+          SELECT t.prix_vente 
+          FROM tarif t 
+          WHERE t.activite_id = a.id 
+            AND LOWER(t.unite) IN ('par adulte', 'adulte', 'par_adulte')
+          LIMIT 1
+        ) AS prix_vente
       FROM activite a
       JOIN lieu l ON a.lieu_id = l.id
       WHERE a.statut_actif = 1
