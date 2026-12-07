@@ -1,0 +1,623 @@
+// modules/demandes/controller.js
+const { pool } = require('../../config/db');
+const crypto = require('crypto');
+
+// Générer une référence unique (ex: DEM-K7M4QX)
+function genererReference() {
+  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'; // Sans I, O, 0, 1 (ambigus)
+  let ref = 'DEM-';
+  for (let i = 0; i < 6; i++) {
+    ref += chars.charAt(Math.floor(Math.random() * chars.length));
+  }
+  return ref;
+}
+
+// Générer un jeton de suivi long et aléatoire
+function genererJeton() {
+  return crypto.randomBytes(32).toString('hex');
+}
+
+// POST /api/demandes - Créer une demande
+async function creerDemande(req, res) {
+  try {
+    const {
+      destination_id,
+      date_depart,
+      nombre_jours,
+      adultes,
+      enfants = 0,
+      ages_enfants = [],
+      profil,
+      envies = [],
+      rythme,
+      budget,
+      budget_type,
+      nom_client,
+      telephone,
+      creneau_rappel,
+      commentaire,
+      cle_envoi
+    } = req.body;
+
+    if (!destination_id || !date_depart || !nombre_jours || !adultes || !nom_client || !telephone || !cle_envoi) {
+      return res.status(400).json({ error: 'Champs obligatoires manquants' });
+    }
+
+    // Idempotence
+    const existante = await pool.query(
+      'SELECT * FROM demande WHERE cle_envoi = $1',
+      [cle_envoi]
+    );
+
+    if (existante.rows.length > 0) {
+      return res.json({
+        message: 'Demande déjà enregistrée',
+        reference: existante.rows[0].reference,
+        jeton_suivi: existante.rows[0].jeton_suivi,
+        id: existante.rows[0].id
+      });
+    }
+
+    // Générer référence et jeton uniques
+    let reference, jeton;
+    let referenceUnique = false;
+    let tentatives = 0;
+
+    while (!referenceUnique && tentatives < 10) {
+      reference = genererReference();
+      const check = await pool.query(
+        'SELECT id FROM demande WHERE reference = $1',
+        [reference]
+      );
+      if (check.rows.length === 0) referenceUnique = true;
+      tentatives++;
+    }
+
+    jeton = genererJeton();
+
+    const result = await pool.query(`
+      INSERT INTO demande (
+        reference, jeton_suivi, cle_envoi, statut,
+        destination_id, date_depart, nombre_jours,
+        adultes, enfants, ages_enfants,
+        profil, envies, rythme,
+        budget, budget_type,
+        nom_client, telephone, creneau_rappel, commentaire
+      ) VALUES ($1, $2, $3, 'demande_recue', $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18)
+      RETURNING id
+    `, [
+      reference, jeton, cle_envoi,
+      destination_id, date_depart, nombre_jours,
+      adultes, enfants, JSON.stringify(ages_enfants),
+      profil, envies.join(','), rythme,
+      budget, budget_type,
+      nom_client, telephone, creneau_rappel, commentaire
+    ]);
+
+    const demandeId = result.rows[0].id;
+
+    await pool.query(`
+      INSERT INTO evenement (demande_id, type, detail)
+      VALUES ($1, 'statut', 'Demande reçue')
+    `, [demandeId]);
+
+    res.status(201).json({
+      message: 'Demande envoyée avec succès',
+      id: demandeId,
+      reference,
+      jeton_suivi: jeton,
+      mention: 'Votre demande n\'est pas une réservation confirmée. Notre équipe vous contactera pour vérifier les disponibilités et confirmer votre voyage.'
+    });
+
+  } catch (error) {
+    console.error('Erreur creerDemande :', error);
+    res.status(500).json({ error: 'Erreur serveur' });
+  }
+}
+
+// GET /api/demandes/suivi/:jeton
+async function getDemandeByJeton(req, res) {
+  try {
+    const { jeton } = req.params;
+    const result = await pool.query(`
+      SELECT d.*, dest.nom AS destination_nom
+      FROM demande d
+      JOIN destination dest ON d.destination_id = dest.id
+      WHERE d.jeton_suivi = $1
+    `, [jeton]);
+
+    if (result.rows.length === 0) {
+      return res.status(404).json({ error: 'Demande non trouvée' });
+    }
+
+    const demande = result.rows[0];
+    demande.telephone = masquerTelephone(demande.telephone);
+
+    const propositions = await pool.query(`
+      SELECT * FROM proposition
+      WHERE demande_id = $1
+      ORDER BY numero_version DESC
+    `, [demande.id]);
+
+    const statutsTraduits = {
+      'demande_recue': 'Demande reçue',
+      'a_contacter': 'Nous allons vous appeler',
+      'disponibilites_a_verifier': 'Vérification en cours',
+      'proposition_a_valider': 'Une proposition est à valider avec vous',
+      'confirmee': 'Voyage confirmé',
+      'annulee': 'Demande annulée'
+    };
+
+    res.json({
+      ...demande,
+      statut_libelle: statutsTraduits[demande.statut] || demande.statut,
+      propositions: propositions.rows
+    });
+
+  } catch (error) {
+    console.error('Erreur getDemandeByJeton :', error);
+    res.status(500).json({ error: 'Erreur serveur' });
+  }
+}
+
+function masquerTelephone(tel) {
+  if (!tel) return '';
+  if (tel.length <= 6) return '••••••';
+  return tel.substring(0, 4) + ' ••• ••• ' + tel.substring(tel.length - 3);
+}
+
+// GET /api/demandes - Liste des demandes (admin)
+async function getAllDemandes(req, res) {
+  try {
+    const { statut, conseiller_id } = req.query;
+    let query = `
+      SELECT d.*, dest.nom AS destination_nom, u.nom_complet AS conseiller_nom
+      FROM demande d
+      JOIN destination dest ON d.destination_id = dest.id
+      LEFT JOIN utilisateur u ON d.conseiller_id = u.id
+    `;
+    const params = [];
+    const conditions = [];
+
+    if (statut) {
+      conditions.push(`d.statut = $${params.length + 1}`);
+      params.push(statut);
+    }
+
+    if (conseiller_id) {
+      conditions.push(`d.conseiller_id = $${params.length + 1}`);
+      params.push(conseiller_id);
+    }
+
+    if (conditions.length > 0) {
+      query += ' WHERE ' + conditions.join(' AND ');
+    }
+
+    query += ' ORDER BY d.date_creation DESC';
+
+    const result = await pool.query(query, params);
+    const rows = result.rows;
+
+    for (const demande of rows) {
+      const doublons = await detecterDoublons(demande);
+      demande.doublons = doublons;
+      demande.a_doublon = doublons.length > 0;
+    }
+
+    res.json(rows);
+
+  } catch (error) {
+    console.error('Erreur getAllDemandes :', error);
+    res.status(500).json({ error: 'Erreur serveur' });
+  }
+}
+
+// Détecter les doublons
+// Détecter les doublons
+async function detecterDoublons(demande) {
+  try {
+    const result = await pool.query(`
+      SELECT id, reference, date_depart, date_creation, statut
+      FROM demande
+      WHERE id != $1
+        AND telephone = $2
+        AND destination_id = $3
+        AND ABS(date_depart - $4::date) <= 3
+        AND (date_creation::date - $5::date) BETWEEN -7 AND 7
+        AND statut != 'annulee'
+      ORDER BY date_creation DESC
+    `, [
+      demande.id,
+      demande.telephone,
+      demande.destination_id,
+      demande.date_depart,
+      demande.date_creation
+    ]);
+
+    return result.rows;
+  } catch (error) {
+    console.error('Erreur detecterDoublons :', error);
+    return [];
+  }
+}
+
+
+// GET /api/demandes/:id
+async function getDemandeById(req, res) {
+  try {
+    const { id } = req.params;
+    const result = await pool.query(`
+      SELECT d.*, dest.nom AS destination_nom, u.nom_complet AS conseiller_nom
+      FROM demande d
+      JOIN destination dest ON d.destination_id = dest.id
+      LEFT JOIN utilisateur u ON d.conseiller_id = u.id
+      WHERE d.id = $1
+    `, [id]);
+
+    if (result.rows.length === 0) {
+      return res.status(404).json({ error: 'Demande non trouvée' });
+    }
+
+    const demande = result.rows[0];
+
+    const evenements = await pool.query(`
+      SELECT e.*, u.nom_complet AS auteur_nom
+      FROM evenement e
+      LEFT JOIN utilisateur u ON e.auteur_id = u.id
+      WHERE e.demande_id = $1
+      ORDER BY e.date_evenement DESC
+    `, [demande.id]);
+
+    const compteurAppels = await pool.query(`
+      SELECT 
+        COUNT(*) AS total,
+        SUM(CASE WHEN detail LIKE '%abouti%' THEN 1 ELSE 0 END) AS aboutis,
+        SUM(CASE WHEN DATE(date_evenement) = CURRENT_DATE THEN 1 ELSE 0 END) AS aujourd_hui,
+        MAX(date_evenement) AS dernier_appel
+      FROM evenement
+      WHERE demande_id = $1 AND type = 'appel'
+    `, [demande.id]);
+
+    const notes = await pool.query(`
+      SELECT n.*, u.nom_complet AS auteur_nom
+      FROM note n
+      LEFT JOIN utilisateur u ON n.auteur_id = u.id
+      WHERE n.demande_id = $1
+      ORDER BY n.date_creation DESC
+    `, [demande.id]);
+
+    const propositions = await pool.query(`
+      SELECT * FROM proposition
+      WHERE demande_id = $1
+      ORDER BY numero_version DESC
+    `, [demande.id]);
+
+    res.json({
+      ...demande,
+      evenements: evenements.rows,
+      notes: notes.rows,
+      propositions: propositions.rows,
+      stats_appels: {
+        total: compteurAppels.rows[0].total || 0,
+        aboutis: compteurAppels.rows[0].aboutis || 0,
+        aujourd_hui: compteurAppels.rows[0].aujourd_hui || 0,
+        dernier_appel: compteurAppels.rows[0].dernier_appel
+      }
+    });
+
+  } catch (error) {
+    console.error('Erreur getDemandeById :', error);
+    res.status(500).json({ error: 'Erreur serveur' });
+  }
+}
+
+// PUT /api/demandes/:id/statut
+async function changerStatut(req, res) {
+  try {
+    const { id } = req.params;
+    const { statut: nouveauStatut, motif } = req.body;
+
+    const statutsValides = [
+      'demande_recue', 'a_contacter', 'disponibilites_a_verifier',
+      'proposition_a_valider', 'confirmee', 'annulee'
+    ];
+
+    if (!statutsValides.includes(nouveauStatut)) {
+      return res.status(400).json({ error: 'Statut invalide' });
+    }
+
+    const demandes = await pool.query(
+      'SELECT * FROM demande WHERE id = $1',
+      [id]
+    );
+
+    if (demandes.rows.length === 0) {
+      return res.status(404).json({ error: 'Demande non trouvée' });
+    }
+
+    const demande = demandes.rows[0];
+    const ancienStatut = demande.statut;
+
+    const erreurs = await verifierReglesTransition(
+      demande,
+      ancienStatut,
+      nouveauStatut,
+      req.utilisateur,
+      motif
+    );
+
+    if (erreurs.length > 0) {
+      return res.status(400).json({
+        error: 'Transition impossible',
+        regles: erreurs
+      });
+    }
+
+    if (nouveauStatut === 'annulee' && (!motif || motif.trim() === '')) {
+      return res.status(400).json({ error: 'Motif obligatoire pour une annulation' });
+    }
+
+    await pool.query(
+      'UPDATE demande SET statut = $1 WHERE id = $2',
+      [nouveauStatut, id]
+    );
+
+    await pool.query(`
+      INSERT INTO evenement (demande_id, type, auteur_id, detail)
+      VALUES ($1, 'statut', $2, $3)
+    `, [
+      id,
+      req.utilisateur.id,
+      `Statut changé de "${ancienStatut}" à "${nouveauStatut}"${motif ? ' - Motif : ' + motif : ''}`
+    ]);
+
+    res.json({
+      message: 'Statut mis à jour',
+      ancienStatut,
+      nouveauStatut
+    });
+
+  } catch (error) {
+    console.error('Erreur changerStatut :', error);
+    res.status(500).json({ error: 'Erreur serveur' });
+  }
+}
+
+// Vérifier les règles de transition
+async function verifierReglesTransition(demande, ancienStatut, nouveauStatut, utilisateur, motif) {
+  const erreurs = [];
+
+  if (ancienStatut === 'confirmee' && utilisateur.role !== 'administrateur') {
+    if (nouveauStatut === 'annulee') {
+      erreurs.push('Seul un administrateur peut annuler une demande confirmée');
+    }
+  }
+
+  if (ancienStatut === 'a_contacter' && nouveauStatut === 'disponibilites_a_verifier') {
+    const appels = await pool.query(`
+      SELECT id FROM evenement
+      WHERE demande_id = $1
+        AND type = 'appel'
+        AND detail LIKE '%abouti%'
+    `, [demande.id]);
+
+    if (appels.rows.length === 0) {
+      erreurs.push('Au moins un appel abouti doit être enregistré avant de vérifier les disponibilités');
+    }
+  }
+
+  if (ancienStatut === 'disponibilites_a_verifier' && nouveauStatut === 'proposition_a_valider') {
+    const propositions = await pool.query(`
+      SELECT id FROM proposition
+      WHERE demande_id = $1
+      ORDER BY numero_version DESC
+      LIMIT 1
+    `, [demande.id]);
+
+    if (propositions.rows.length === 0) {
+      erreurs.push('Aucune proposition n\'existe encore');
+    } else {
+      const lignesNonVerifiees = await pool.query(`
+        SELECT COUNT(*) AS nb FROM element_proposition
+        WHERE proposition_id = $1
+          AND statut_disponibilite = 'a_verifier'
+      `, [propositions.rows[0].id]);
+
+      if (parseInt(lignesNonVerifiees.rows[0].nb) > 0) {
+        erreurs.push(`${lignesNonVerifiees.rows[0].nb} ligne(s) de proposition encore à vérifier`);
+      }
+    }
+  }
+
+  if (ancienStatut === 'proposition_a_valider' && nouveauStatut === 'confirmee') {
+    const propositions = await pool.query(`
+      SELECT * FROM proposition
+      WHERE demande_id = $1
+      ORDER BY numero_version DESC
+      LIMIT 1
+    `, [demande.id]);
+
+    if (propositions.rows.length === 0) {
+      erreurs.push('Aucune proposition à valider');
+    } else if (!propositions.rows[0].accord_date) {
+      erreurs.push('L\'accord du client n\'est pas encore enregistré');
+    }
+  }
+
+  if (ancienStatut === 'disponibilites_a_verifier' && nouveauStatut === 'confirmee') {
+    const propositions = await pool.query(`
+      SELECT * FROM proposition
+      WHERE demande_id = $1
+      ORDER BY numero_version DESC
+      LIMIT 1
+    `, [demande.id]);
+
+    if (propositions.rows.length === 0) {
+      erreurs.push('Aucune proposition n\'existe');
+    } else if (!propositions.rows[0].accord_date) {
+      erreurs.push('L\'accord du client n\'est pas enregistré');
+    }
+
+    const lignesNonVerifiees = await pool.query(`
+      SELECT COUNT(*) AS nb FROM element_proposition
+      WHERE proposition_id = $1
+        AND statut_disponibilite = 'a_verifier'
+    `, [propositions.rows[0]?.id || 0]);
+
+    if (parseInt(lignesNonVerifiees.rows[0].nb) > 0) {
+      erreurs.push('Toutes les disponibilités doivent être cochées');
+    }
+  }
+
+  if (nouveauStatut === 'annulee' && motif === 'injoignable') {
+    const appels = await pool.query(`
+      SELECT 
+        COUNT(DISTINCT DATE(date_evenement)) AS jours_differents,
+        COUNT(*) AS total_tentatives
+      FROM evenement
+      WHERE demande_id = $1 
+        AND type = 'appel'
+        AND date_evenement >= (NOW() - INTERVAL '2 days')
+    `, [demande.id]);
+
+    const jours = parseInt(appels.rows[0].jours_differents) || 0;
+    const total = parseInt(appels.rows[0].total_tentatives) || 0;
+
+    if (jours < 2 || total < 3) {
+      erreurs.push(
+        `Annulation "injoignable" impossible : ${total} tentative(s) sur ${jours} jour(s) ` +
+        `(minimum requis : 3 tentatives sur 2 jours différents)`
+      );
+    }
+  }
+
+  return erreurs;
+}
+
+// POST /api/demandes/:id/notes
+async function ajouterNote(req, res) {
+  try {
+    const { id } = req.params;
+    const { texte } = req.body;
+
+    if (!texte || texte.trim() === '') {
+      return res.status(400).json({ error: 'Le texte de la note est obligatoire' });
+    }
+
+    const demandes = await pool.query(
+      'SELECT id FROM demande WHERE id = $1',
+      [id]
+    );
+
+    if (demandes.rows.length === 0) {
+      return res.status(404).json({ error: 'Demande non trouvée' });
+    }
+
+    const result = await pool.query(`
+      INSERT INTO note (demande_id, texte, auteur_id)
+      VALUES ($1, $2, $3)
+      RETURNING id
+    `, [id, texte.trim(), req.utilisateur.id]);
+
+    await pool.query(`
+      INSERT INTO evenement (demande_id, type, auteur_id, detail)
+      VALUES ($1, 'note', $2, $3)
+    `, [id, req.utilisateur.id, 'Note ajoutée']);
+
+    res.status(201).json({
+      message: 'Note ajoutée',
+      id: result.rows[0].id
+    });
+  } catch (error) {
+    console.error('Erreur ajouterNote :', error);
+    res.status(500).json({ error: 'Erreur serveur' });
+  }
+}
+
+// POST /api/demandes/:id/appels
+async function enregistrerAppel(req, res) {
+  try {
+    const { id } = req.params;
+    const { resultat, resume } = req.body;
+
+    if (!resultat) {
+      return res.status(400).json({ error: 'Le résultat de l\'appel est obligatoire' });
+    }
+
+    const demandes = await pool.query(
+      'SELECT id FROM demande WHERE id = $1',
+      [id]
+    );
+
+    if (demandes.rows.length === 0) {
+      return res.status(404).json({ error: 'Demande non trouvée' });
+    }
+
+    const detail = `Appel (${resultat})${resume ? ' - ' + resume : ''}`;
+
+    const result = await pool.query(`
+      INSERT INTO evenement (demande_id, type, auteur_id, detail)
+      VALUES ($1, 'appel', $2, $3)
+      RETURNING id
+    `, [id, req.utilisateur.id, detail]);
+
+    res.status(201).json({
+      message: 'Appel enregistré',
+      id: result.rows[0].id
+    });
+  } catch (error) {
+    console.error('Erreur enregistrerAppel :', error);
+    res.status(500).json({ error: 'Erreur serveur' });
+  }
+}
+
+// GET /api/demandes/suivi/ref/:reference
+async function getDemandeByReference(req, res) {
+  try {
+    const { reference } = req.params;
+    const result = await pool.query(`
+      SELECT d.*, dest.nom AS destination_nom
+      FROM demande d
+      JOIN destination dest ON d.destination_id = dest.id
+      WHERE d.reference = $1
+    `, [reference]);
+
+    if (result.rows.length === 0) {
+      return res.status(404).json({ error: 'Demande non trouvée' });
+    }
+
+    const demande = result.rows[0];
+    demande.telephone = demande.telephone.substring(0, 4) + ' ••• ••• ' + demande.telephone.slice(-3);
+
+    const statutsTraduits = {
+      'demande_recue': 'Demande reçue',
+      'a_contacter': 'Nous allons vous appeler',
+      'disponibilites_a_verifier': 'Vérification en cours',
+      'proposition_a_valider': 'Une proposition est à valider',
+      'confirmee': 'Voyage confirmé',
+      'annulee': 'Demande annulée'
+    };
+
+    res.json({
+      ...demande,
+      statut_libelle: statutsTraduits[demande.statut] || demande.statut
+    });
+
+  } catch (error) {
+    console.error('Erreur getDemandeByReference :', error);
+    res.status(500).json({ error: 'Erreur serveur' });
+  }
+}
+
+module.exports = {
+  creerDemande,
+  getDemandeByJeton,
+  getDemandeByReference,
+  getAllDemandes,
+  getDemandeById,
+  changerStatut,
+  ajouterNote,
+  enregistrerAppel,
+  verifierReglesTransition,
+  detecterDoublons
+};
