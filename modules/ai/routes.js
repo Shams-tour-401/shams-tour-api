@@ -12,7 +12,8 @@ const groq = new OpenAI({
 // POST /api/ai/generer-sejour
 router.post('/generer-sejour', async (req, res) => {
   try {
-    const { jours, adultes, enfants, envies } = req.body;
+    //  On récupère activitesChoisies
+    const { jours, adultes, enfants, envies, activitesChoisies } = req.body; 
 
     if (!jours || !adultes) {
       return res.status(400).json({ error: "Paramètres manquants : jours et adultes sont requis." });
@@ -22,11 +23,13 @@ router.post('/generer-sejour', async (req, res) => {
       messages: [
         { 
           role: "system", 
-          content: "Tu es un assistant de voyage pour Shams Tour à Madagascar. Propose un itinéraire concis, pratique et adapté à Majunga." 
+          content: "Tu es un assistant de voyage pour Shams Tour à Madagascar. Tu dois organiser les activités que le client a choisies dans un planning jour par jour. Sois concis et pratique." 
         },
         { 
           role: "user", 
-          content: `Génère un itinéraire de ${jours} jours pour ${adultes} adultes et ${enfants} enfants. Envies : ${envies || 'découverte'}.` 
+          content: `Génère un itinéraire de ${jours} jours pour ${adultes} adultes et ${enfants} enfants. 
+          Voici les activités OBLIGATOIRES que le client a déjà choisies : ${activitesChoisies || 'Aucune'}. 
+          Organise ces activités jour par jour, et complète avec des temps libres ou des repas.` 
         }
       ],
       model: "openai/gpt-oss-120b", 
