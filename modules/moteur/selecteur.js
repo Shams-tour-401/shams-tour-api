@@ -15,24 +15,27 @@ async function selectionnerCircuits(criteres) {
     budget_type
   } = criteres;
 
-  const [tousLesCircuits] = await pool.query(`SELECT * FROM circuit WHERE statut = 'publie'`);
+  // ✅ CORRECTION 1 : Utiliser { rows } au lieu de [rows]
+  const { rows: tousLesCircuits } = await pool.query(`SELECT * FROM circuit WHERE statut = 'publie'`);
+  
   const resultats = [];
   const rejets = [];
 
   for (const circuit of tousLesCircuits) {
     // --- FILTRE 1 : Durée (Obligatoire) ---
     if (nombre_jours && circuit.duree_jours !== nombre_jours) {
-      continue; // Pas de message de rejet pour ne pas polluer
+      continue; 
     }
 
     // --- FILTRE 2 : Âge des enfants (Si enfants renseignés) ---
     if (ages_enfants && ages_enfants.length > 0) {
-      const [elements] = await pool.query(`
+      // ✅ CORRECTION 2 : Utiliser { rows: elements }
+      const { rows: elements } = await pool.query(`
         SELECT a.age_min 
         FROM element_jour ej
         JOIN jour_circuit jc ON ej.jour_circuit_id = jc.id
         JOIN activite a ON ej.activite_id = a.id
-        WHERE jc.circuit_id = ?
+        WHERE jc.circuit_id = $1
       `, [circuit.id]);
 
       let compatibleAge = true;
@@ -46,13 +49,14 @@ async function selectionnerCircuits(criteres) {
     }
 
     // --- CALCUL DU PRIX ESTIMÉ ---
-    const [elementsPrix] = await pool.query(`
+    // ✅ CORRECTION 3 : Utiliser { rows: elementsPrix }
+    const { rows: elementsPrix } = await pool.query(`
       SELECT a.nom AS activite_nom, t.prix_vente, t.unite
       FROM element_jour ej
       JOIN jour_circuit jc ON ej.jour_circuit_id = jc.id
       LEFT JOIN activite a ON ej.activite_id = a.id
       LEFT JOIN tarif t ON a.id = t.activite_id AND t.statut = 'confirme' AND t.unite = 'par_adulte'
-      WHERE jc.circuit_id = ? AND ej.type = 'activite'
+      WHERE jc.circuit_id = $1 AND ej.type = 'activite'
     `, [circuit.id]);
 
     const activitesPourPrix = elementsPrix
@@ -78,28 +82,25 @@ async function selectionnerCircuits(criteres) {
     // --- FILTRE 3 : BUDGET (Si budget renseigné) ---
     if (criteres.budget_min !== null && criteres.budget_max !== null) {
       if (prixEstime < criteres.budget_min || prixEstime > criteres.budget_max) {
-        continue; // On élimine le circuit s'il est hors de la tranche
+        continue; 
       }
     }
 
-    // --- SCORING (Uniquement sur les critères choisis) ---
+    // --- SCORING ---
     let score = 0;
     const etiquettes = (circuit.etiquettes || '').split(',');
     const profils = (circuit.profils_adaptes || '').split(',');
 
-    // On ne score que si l'utilisateur a choisi des envies
     if (envies && envies.length > 0) {
       for (const envie of envies) {
         if (etiquettes.includes(envie)) score += 3;
       }
     }
 
-    // On ne score que si l'utilisateur a choisi un rythme
     if (rythme && circuit.rythme === rythme) {
       score += 2;
     }
 
-    // On ne score que si l'utilisateur a choisi un profil
     if (profil && profils.includes(profil)) {
       score += 1;
     }
@@ -108,7 +109,6 @@ async function selectionnerCircuits(criteres) {
       circuit, 
       score, 
       prix_estime: prixEstime,
-      // 👇 ON GARDE EN MÉMOIRE LES CRITÈRES QUI ONT MATCHÉ
       criteres_matches: {
         envies: envies.filter(e => etiquettes.includes(e)),
         rythme: (rythme && circuit.rythme === rythme) ? rythme : null,
@@ -117,11 +117,10 @@ async function selectionnerCircuits(criteres) {
     });
   }
 
-  // Trier par score
   resultats.sort((a, b) => b.score - a.score);
   
   return {
-    circuits: resultats.slice(0, 5), // On affiche jusqu'à 5 circuits
+    circuits: resultats.slice(0, 5),
     rejets: rejets
   };
 }
