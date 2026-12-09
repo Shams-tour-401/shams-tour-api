@@ -12,51 +12,72 @@ const { pool } = require('../../config/db');
  * @param {number} params.fraisDossier - Frais de dossier
  * @returns {Object} Détail du calcul
  */
+// modules/moteur/prix.js
+
 function calculerPrix(params) {
-  const {
-    activites = [],
-    adultes = 1,
-    enfants = 0,
-    agesEnfants = [],
-    vehicule = null,
-    fraisDossier = 0
-  } = params;
+  const { activites = [], adultes = 1, enfants = 0, agesEnfants = [], vehicule = null, fraisDossier = 0 } = params;
 
   const lignes = [];
   let total = 0;
 
-  // 1. Calcul des activités
   for (const act of activites) {
     let montant = 0;
 
     if (act.unite === 'par_adulte') {
+      // Calcul adulte + enfant
       montant = adultes * act.prix_vente;
-      // Ajouter les enfants s'ils ont un tarif
       if (act.prix_enfant) {
         montant += enfants * act.prix_enfant;
       }
+
+      // ✅ APPLICATION DU PRIX MINIMAL
+      if (act.prix_minimal && montant < act.prix_minimal) {
+        const ancien = montant;
+        montant = act.prix_minimal;
+        lignes.push({
+          libelle: act.nom,
+          unite: 'prix_minimal_applique',
+          quantite: 1,
+          prix_unitaire: montant,
+          montant: montant,
+          detail: `Prix minimum appliqué (total calculé : ${ancien.toLocaleString()} Ar)`
+        });
+      } else {
+        lignes.push({
+          libelle: act.nom,
+          unite: act.unite,
+          quantite: adultes + enfants,
+          prix_unitaire: act.prix_vente,
+          montant: montant
+        });
+      }
     } else if (act.unite === 'par_groupe') {
       montant = act.prix_vente;
+      lignes.push({
+        libelle: act.nom,
+        unite: 'par_groupe',
+        quantite: 1,
+        prix_unitaire: act.prix_vente,
+        montant: montant
+      });
     } else if (act.unite === 'par_vehicule') {
-      montant = act.prix_vente; // déjà géré dans véhicule
+      montant = act.prix_vente;
+      lignes.push({
+        libelle: act.nom,
+        unite: 'par_vehicule',
+        quantite: 1,
+        prix_unitaire: act.prix_vente,
+        montant: montant
+      });
     }
-
-    lignes.push({
-      libelle: act.nom,
-      unite: act.unite,
-      quantite: act.unite === 'par_adulte' ? adultes + enfants : 1,
-      prix_unitaire: act.prix_vente,
-      montant: montant
-    });
 
     total += montant;
   }
 
-  // 2. Calcul du véhicule
+  // Véhicule
   if (vehicule) {
     const nbVehicules = Math.ceil((adultes + enfants) / vehicule.capacite);
     const montantVehicule = nbVehicules * vehicule.prix_vente;
-
     lignes.push({
       libelle: `Véhicule (${nbVehicules} × ${vehicule.capacite} places)`,
       unite: 'par_vehicule',
@@ -64,11 +85,10 @@ function calculerPrix(params) {
       prix_unitaire: vehicule.prix_vente,
       montant: montantVehicule
     });
-
     total += montantVehicule;
   }
 
-  // 3. Frais de dossier
+  // Frais de dossier
   if (fraisDossier > 0) {
     lignes.push({
       libelle: 'Frais de dossier',
@@ -80,18 +100,16 @@ function calculerPrix(params) {
     total += fraisDossier;
   }
 
-  // 4. Prix par personne indicatif (arrondi à la centaine supérieure)
-  const nbVoyageurs = adultes + enfants;
-  const prixParPersonne = Math.ceil(total / nbVoyageurs / 100) * 100;
-
   return {
     lignes,
     total,
-    nbVoyageurs,
-    prixParPersonne,
-    mention: 'Prix estimatif, sous réserve de disponibilité et de confirmation par notre équipe.'
+    nbVoyageurs: adultes + enfants,
+    prixParPersonne: Math.ceil(total / (adultes + enfants) / 100) * 100,
+    mention: 'Prix estimatif, sous réserve de disponibilité.'
   };
 }
+
+
 
 /**
  * Récupère les tarifs d'une activité à une date donnée
