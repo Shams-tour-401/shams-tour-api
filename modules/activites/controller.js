@@ -1,10 +1,8 @@
 // modules/activites/controller.js
 const { pool } = require('../../config/db');
 
-// GET /api/activites - Liste toutes les activités
 async function getAllActivites(req, res) {
   try {
-    // 1. Récupérer toutes les activités avec le tarif Adulte ET Enfant
     const result = await pool.query(`
       SELECT 
         a.*, 
@@ -31,13 +29,11 @@ async function getAllActivites(req, res) {
 
     const activites = result.rows;
 
-    // 2. Pour chaque activité, récupérer toutes ses photos
     for (const act of activites) {
       const photoResult = await pool.query(
         'SELECT fichier FROM photo WHERE activite_id = $1', 
         [act.id]
       );
-      
       act.photos_urls = photoResult.rows.map(p => p.fichier);
     }
 
