@@ -1,6 +1,7 @@
 // modules/activites/controller.js
 const { pool } = require('../../config/db');
 
+// GET /api/activites - Liste toutes les activités
 async function getAllActivites(req, res) {
   try {
     const result = await pool.query(`
@@ -49,7 +50,6 @@ async function getActiviteById(req, res) {
   try {
     const { id } = req.params;
     
-    // On récupère l'activité avec le lieu et les prix (adulte/enfant)
     const result = await pool.query(`
       SELECT 
         a.*, 
@@ -73,7 +73,6 @@ async function getActiviteById(req, res) {
       return res.status(404).json({ error: 'Activité non trouvée' });
     }
 
-    // On récupère aussi la liste complète des tarifs pour cet activité (utile pour l'admin)
     const tarifsResult = await pool.query(
       'SELECT * FROM tarif WHERE activite_id = $1',
       [id]
@@ -96,27 +95,26 @@ async function createActivite(req, res) {
       nom, description, categorie, lieu_id, duree_min,
       creneaux, plage_debut, plage_fin,
       age_min, age_max, effectif_min, effectif_max,
-      dependance_meteo, inclus, non_inclus,prix_minimal 
+      dependance_meteo, inclus, non_inclus, prix_minimal 
     } = req.body;
 
     if (!nom || !lieu_id || !duree_min) {
       return res.status(400).json({ error: 'Champs obligatoires manquants' });
     }
 
-    // ✅ PostgreSQL : RETURNING id pour récupérer l'ID créé
     const result = await pool.query(`
       INSERT INTO activite (
         nom, description, categorie, lieu_id, duree_min,
         creneaux, plage_debut, plage_fin,
         age_min, age_max, effectif_min, effectif_max,
         dependance_meteo, inclus, non_inclus, statut_actif, prix_minimal
-      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15,$16, 1)
+      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, 1)
       RETURNING id
     `, [
       nom, description, categorie, lieu_id, duree_min,
       creneaux, plage_debut, plage_fin,
       age_min || 0, age_max || null, effectif_min || 1, effectif_max || 12,
-      dependance_meteo || 0, inclus, non_inclus, , prix_minimal || null
+      dependance_meteo || 0, inclus, non_inclus, prix_minimal || null // ✅ Correction : virgule en trop supprimée
     ]);
 
     res.status(201).json({ 
@@ -140,21 +138,22 @@ async function updateActivite(req, res) {
       dependance_meteo, inclus, non_inclus, prix_minimal
     } = req.body;
 
+    // ✅ Correction de la requête SQL (un seul WHERE)
     const result = await pool.query(`
       UPDATE activite SET
         nom = $1, description = $2, categorie = $3, lieu_id = $4, duree_min = $5,
         creneaux = $6, plage_debut = $7, plage_fin = $8,
         age_min = $9, age_max = $10, effectif_min = $11, effectif_max = $12,
-        dependance_meteo = $13, inclus = $14, non_inclus = $15
-      WHERE id = $16, prix_minimal = $16 WHERE id = $17
+        dependance_meteo = $13, inclus = $14, non_inclus = $15,
+        prix_minimal = $16
+      WHERE id = $17
     `, [
       nom, description, categorie, lieu_id, duree_min,
       creneaux, plage_debut, plage_fin,
       age_min || 0, age_max || null, effectif_min || 1, effectif_max || 12,
-      dependance_meteo || 0, inclus, non_inclus, id, prix_minimal || null, id
+      dependance_meteo || 0, inclus, non_inclus, prix_minimal || null, id
     ]);
 
-    // ✅ PostgreSQL : rowCount au lieu de affectedRows
     if (result.rowCount === 0) {
       return res.status(404).json({ error: 'Activité non trouvée' });
     }
