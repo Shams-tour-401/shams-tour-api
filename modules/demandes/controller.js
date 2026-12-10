@@ -38,7 +38,8 @@ async function creerDemande(req, res) {
       telephone,
       creneau_rappel,
       commentaire,
-      cle_envoi
+      cle_envoi,
+      prix_estime
     } = req.body;
 
     // Récupérer l'identifiant depuis le token authentifié
@@ -110,56 +111,59 @@ async function creerDemande(req, res) {
 
     // Enregistrer la demande
     const result = await pool.query(`
-      INSERT INTO demande (
-        reference,
-        jeton_suivi,
-        cle_envoi,
-        statut,
-        destination_id,
-        date_depart,
-        nombre_jours,
-        adultes,
-        enfants,
-        ages_enfants,
-        profil,
-        envies,
-        rythme,
-        budget,
-        budget_type,
-        nom_client,
-        telephone,
-        creneau_rappel,
-        commentaire,
-        utilisateur_id
-      )
-      VALUES (
-        $1, $2, $3, 'demande_recue',
-        $4, $5, $6, $7, $8, $9,
-        $10, $11, $12, $13, $14,
-        $15, $16, $17, $18, $19
-      )
-      RETURNING id
-    `, [
-      reference,
-      jeton,
-      cle_envoi,
-      destination_id,
-      date_depart,
-      nombre_jours,
-      adultes,
-      enfants,
-      JSON.stringify(ages_enfants),
-      profil,
-      Array.isArray(envies) ? envies.join(',') : String(envies || ''),
-      rythme,
-      budget ?? null,
-      budget_type ?? null,
-      nom_client,
-      telephone,
-      creneau_rappel ?? null,
-      commentaire ?? null,
-      userId
-    ]);
+  INSERT INTO demande (
+    reference,
+    jeton_suivi,
+    cle_envoi,
+    statut,
+    destination_id,
+    date_depart,
+    nombre_jours,
+    adultes,
+    enfants,
+    ages_enfants,
+    profil,
+    envies,
+    rythme,
+    budget,
+    budget_type,
+    nom_client,
+    telephone,
+    creneau_rappel,
+    commentaire,
+    prix_estime,
+    utilisateur_id
+  )
+  VALUES (
+    $1, $2, $3, 'demande_recue',
+    $4, $5, $6, $7, $8, $9,
+    $10, $11, $12, $13, $14,
+    $15, $16, $17, $18,
+    $19, $20
+  )
+  RETURNING id
+`, [
+  reference,
+  jeton,
+  cle_envoi,
+  destination_id,
+  date_depart,
+  nombre_jours,
+  adultes,
+  enfants,
+  JSON.stringify(ages_enfants),
+  profil,
+  Array.isArray(envies) ? envies.join(',') : String(envies || ''),
+  rythme,
+  budget ?? null,
+  budget_type ?? null,
+  nom_client,
+  telephone,
+  creneau_rappel ?? null,
+  commentaire ?? null,
+  prix_estime || 0,
+  userId
+]);
 
     const demandeId = result.rows[0].id;
 
