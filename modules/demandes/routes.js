@@ -5,7 +5,7 @@ const controller = require('./controller');
 const { verifierToken } = require('../../middlewares/auth');
 
 // Routes publiques (voyageur)
-router.post('/', controller.creerDemande);
+router.post('/', verifierToken, controller.creerDemande);
 router.get('/suivi/ref/:reference', controller.getDemandeByReference);
 router.get('/suivi/:jeton', controller.getDemandeByJeton);
 router.get('/mes-demandes', verifierToken, controller.getMesDemandes);
