@@ -92,7 +92,7 @@ async function creerDemande(req, res) {
       adultes, enfants, JSON.stringify(ages_enfants),
       profil, envies.join(','), rythme,
       budget, budget_type,
-      nom_client, telephone, creneau_rappel, commentaire
+      nom_client, telephone, creneau_rappel, commentaire, utilisateur_id
     ]);
 
     const demandeId = result.rows[0].id;
