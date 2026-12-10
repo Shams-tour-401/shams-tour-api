@@ -38,6 +38,7 @@ async function creerDemande(req, res) {
       commentaire,
       cle_envoi
     } = req.body;
+    const userId = req.utilisateur ? req.utilisateur.id : null;
 
     if (!destination_id || !date_depart || !nombre_jours || !adultes || !nom_client || !telephone || !cle_envoi) {
       return res.status(400).json({ error: 'Champs obligatoires manquants' });
@@ -82,8 +83,8 @@ async function creerDemande(req, res) {
         adultes, enfants, ages_enfants,
         profil, envies, rythme,
         budget, budget_type,
-        nom_client, telephone, creneau_rappel, commentaire
-      ) VALUES ($1, $2, $3, 'demande_recue', $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18)
+        nom_client, telephone, creneau_rappel, commentaire, utilisateur_id
+      ) VALUES ($1, $2, $3, 'demande_recue', $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19)
       RETURNING id
     `, [
       reference, jeton, cle_envoi,
@@ -609,6 +610,43 @@ async function getDemandeByReference(req, res) {
   }
 }
 
+// GET /api/demandes/mes-demandes - Demandes de l'utilisateur connecté
+async function getMesDemandes(req, res) {
+  try {
+    const userId = req.utilisateur.id;
+    
+    const result = await pool.query(`
+      SELECT 
+        d.*,
+        dest.nom AS destination_nom
+      FROM demande d
+      JOIN destination dest ON d.destination_id = dest.id
+      WHERE d.utilisateur_id = $1
+      ORDER BY d.date_creation DESC
+    `, [userId]);
+
+    const statutsTraduits = {
+      'demande_recue': 'Demande reçue',
+      'a_contacter': 'Nous allons vous appeler',
+      'disponibilites_a_verifier': 'Vérification en cours',
+      'proposition_a_valider': 'Une proposition est à valider',
+      'confirmee': 'Voyage confirmé',
+      'annulee': 'Demande annulée'
+    };
+
+    const demandes = result.rows.map(d => ({
+      ...d,
+      statut_libelle: statutsTraduits[d.statut] || d.statut,
+      telephone: d.telephone ? d.telephone.substring(0, 4) + ' ••• ••• ' + d.telephone.slice(-3) : ''
+    }));
+
+    res.json(demandes);
+  } catch (error) {
+    console.error('Erreur getMesDemandes :', error);
+    res.status(500).json({ error: 'Erreur serveur' });
+  }
+}
+
 module.exports = {
   creerDemande,
   getDemandeByJeton,
@@ -619,5 +657,6 @@ module.exports = {
   ajouterNote,
   enregistrerAppel,
   verifierReglesTransition,
+ getMesDemandes, 
   detecterDoublons
 };
