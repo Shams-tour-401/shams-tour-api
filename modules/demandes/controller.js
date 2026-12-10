@@ -18,6 +18,8 @@ function genererJeton() {
 }
 
 // POST /api/demandes - Créer une demande
+
+// POST /api/demandes - Créer une demande
 async function creerDemande(req, res) {
   try {
     const {
@@ -38,13 +40,32 @@ async function creerDemande(req, res) {
       commentaire,
       cle_envoi
     } = req.body;
+
+    // Récupérer l'identifiant depuis le token authentifié
     const userId = req.utilisateur ? req.utilisateur.id : null;
 
-    if (!destination_id || !date_depart || !nombre_jours || !adultes || !nom_client || !telephone || !cle_envoi) {
-      return res.status(400).json({ error: 'Champs obligatoires manquants' });
+    // Vérification des champs obligatoires
+    if (
+      !destination_id ||
+      !date_depart ||
+      !nombre_jours ||
+      !adultes ||
+      !nom_client ||
+      !telephone ||
+      !cle_envoi
+    ) {
+      return res.status(400).json({
+        error: 'Champs obligatoires manquants'
+      });
     }
 
-    // Idempotence
+    if (!userId) {
+      return res.status(401).json({
+        error: 'Utilisateur non authentifié'
+      });
+    }
+
+    // Vérifier si cette demande a déjà été envoyée
     const existante = await pool.query(
       'SELECT * FROM demande WHERE cle_envoi = $1',
       [cle_envoi]
@@ -59,62 +80,121 @@ async function creerDemande(req, res) {
       });
     }
 
-    // Générer référence et jeton uniques
-    let reference, jeton;
+    // Générer une référence unique
+    let reference;
     let referenceUnique = false;
     let tentatives = 0;
 
     while (!referenceUnique && tentatives < 10) {
       reference = genererReference();
+
       const check = await pool.query(
         'SELECT id FROM demande WHERE reference = $1',
         [reference]
       );
-      if (check.rows.length === 0) referenceUnique = true;
+
+      if (check.rows.length === 0) {
+        referenceUnique = true;
+      }
+
       tentatives++;
     }
 
-    jeton = genererJeton();
+    if (!referenceUnique) {
+      return res.status(500).json({
+        error: 'Impossible de générer une référence unique'
+      });
+    }
 
+    const jeton = genererJeton();
+
+    // Enregistrer la demande
     const result = await pool.query(`
       INSERT INTO demande (
-        reference, jeton_suivi, cle_envoi, statut,
-        destination_id, date_depart, nombre_jours,
-        adultes, enfants, ages_enfants,
-        profil, envies, rythme,
-        budget, budget_type,
-        nom_client, telephone, creneau_rappel, commentaire, utilisateur_id
-      ) VALUES ($1, $2, $3, 'demande_recue', $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19)
+        reference,
+        jeton_suivi,
+        cle_envoi,
+        statut,
+        destination_id,
+        date_depart,
+        nombre_jours,
+        adultes,
+        enfants,
+        ages_enfants,
+        profil,
+        envies,
+        rythme,
+        budget,
+        budget_type,
+        nom_client,
+        telephone,
+        creneau_rappel,
+        commentaire,
+        utilisateur_id
+      )
+      VALUES (
+        $1, $2, $3, 'demande_recue',
+        $4, $5, $6, $7, $8, $9,
+        $10, $11, $12, $13, $14,
+        $15, $16, $17, $18, $19
+      )
       RETURNING id
     `, [
-      reference, jeton, cle_envoi,
-      destination_id, date_depart, nombre_jours,
-      adultes, enfants, JSON.stringify(ages_enfants),
-      profil, envies.join(','), rythme,
-      budget, budget_type,
-      nom_client, telephone, creneau_rappel, commentaire, utilisateur_id
+      reference,
+      jeton,
+      cle_envoi,
+      destination_id,
+      date_depart,
+      nombre_jours,
+      adultes,
+      enfants,
+      JSON.stringify(ages_enfants),
+      profil,
+      Array.isArray(envies) ? envies.join(',') : String(envies || ''),
+      rythme,
+      budget ?? null,
+      budget_type ?? null,
+      nom_client,
+      telephone,
+      creneau_rappel ?? null,
+      commentaire ?? null,
+      userId
     ]);
 
     const demandeId = result.rows[0].id;
 
+    // Enregistrer l'événement initial
     await pool.query(`
       INSERT INTO evenement (demande_id, type, detail)
       VALUES ($1, 'statut', 'Demande reçue')
     `, [demandeId]);
 
-    res.status(201).json({
+    return res.status(201).json({
       message: 'Demande envoyée avec succès',
       id: demandeId,
       reference,
       jeton_suivi: jeton,
-      mention: 'Votre demande n\'est pas une réservation confirmée. Notre équipe vous contactera pour vérifier les disponibilités et confirmer votre voyage.'
+      mention: "Votre demande n'est pas une réservation confirmée. Notre équipe vous contactera pour vérifier les disponibilités et confirmer votre voyage."
     });
 
   } catch (error) {
-    console.error('Erreur creerDemande :', error);
-    res.status(500).json({ error: 'Erreur serveur' });
+    console.error('Erreur creerDemande :', {
+      message: error.message,
+      code: error.code,
+      detail: error.detail,
+      constraint: error.constraint,
+      stack: error.stack
+    });
+
+    return res.status(500).json({
+      error: 'Erreur lors de la création de la demande',
+      detail: process.env.NODE_ENV === 'development'
+        ? error.message
+        : undefined
+    });
   }
 }
+
 
 // GET /api/demandes/suivi/:jeton
 async function getDemandeByJeton(req, res) {
