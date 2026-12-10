@@ -8,6 +8,7 @@ const { verifierToken } = require('../../middlewares/auth');
 router.post('/', controller.creerDemande);
 router.get('/suivi/ref/:reference', controller.getDemandeByReference);
 router.get('/suivi/:jeton', controller.getDemandeByJeton);
+router.get('/mes-demandes', verifierToken, controller.getMesDemandes);
 
 // Routes protégées (admin)
 router.get('/', verifierToken, controller.getAllDemandes);
