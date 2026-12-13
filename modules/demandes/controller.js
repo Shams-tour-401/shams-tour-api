@@ -709,18 +709,41 @@ async function getDemandeByReference(req, res) {
 async function modifierDemande(req, res) {
   try {
     const { id } = req.params;
+    const {
+      date_depart, nombre_jours, adultes, enfants,
+      ages_enfants, nom_client, telephone, commentaire
+    } = req.body;
+
     const demande = await pool.query('SELECT * FROM demande WHERE id = $1', [id]);
-    
-    if (demande.rows.length === 0) return res.status(404).json({ error: 'Demande non trouvée' });
-    
+    if (demande.rows.length === 0) {
+      return res.status(404).json({ error: 'Demande non trouvée' });
+    }
+
     // ✅ Sécurité : on ne peut modifier qu'une demande non confirmée et non annulée
     if (['confirmee', 'annulee'].includes(demande.rows[0].statut)) {
       return res.status(400).json({ error: 'Cette demande ne peut plus être modifiée.' });
     }
-    
-    // ... (logique de mise à jour)
-    res.json({ message: 'Demande modifiée' });
+
+    await pool.query(`
+      UPDATE demande SET
+        date_depart = COALESCE($1, date_depart),
+        nombre_jours = COALESCE($2, nombre_jours),
+        adultes = COALESCE($3, adultes),
+        enfants = COALESCE($4, enfants),
+        ages_enfants = COALESCE($5, ages_enfants),
+        nom_client = COALESCE($6, nom_client),
+        telephone = COALESCE($7, telephone),
+        commentaire = COALESCE($8, commentaire)
+      WHERE id = $9
+    `, [
+      date_depart, nombre_jours, adultes, enfants,
+      ages_enfants ? JSON.stringify(ages_enfants) : null,
+      nom_client, telephone, commentaire, id
+    ]);
+
+    res.json({ message: 'Demande modifiée avec succès' });
   } catch (error) {
+    console.error('Erreur modifierDemande :', error);
     res.status(500).json({ error: 'Erreur serveur' });
   }
 }
@@ -728,18 +751,26 @@ async function modifierDemande(req, res) {
 async function supprimerDemande(req, res) {
   try {
     const { id } = req.params;
+
     const demande = await pool.query('SELECT * FROM demande WHERE id = $1', [id]);
-    
-    if (demande.rows.length === 0) return res.status(404).json({ error: 'Demande non trouvée' });
-    
+    if (demande.rows.length === 0) {
+      return res.status(404).json({ error: 'Demande non trouvée' });
+    }
+
     // ✅ Sécurité : on ne peut supprimer qu'une demande non confirmée et non annulée
     if (['confirmee', 'annulee'].includes(demande.rows[0].statut)) {
       return res.status(400).json({ error: 'Cette demande ne peut plus être supprimée.' });
     }
-    
+
+    // Supprimer les dépendances (événements, notes, propositions)
+    await pool.query('DELETE FROM evenement WHERE demande_id = $1', [id]);
+    await pool.query('DELETE FROM note WHERE demande_id = $1', [id]);
+    await pool.query('DELETE FROM proposition WHERE demande_id = $1', [id]);
     await pool.query('DELETE FROM demande WHERE id = $1', [id]);
-    res.json({ message: 'Demande supprimée' });
+
+    res.json({ message: 'Demande supprimée avec succès' });
   } catch (error) {
+    console.error('Erreur supprimerDemande :', error);
     res.status(500).json({ error: 'Erreur serveur' });
   }
 }
