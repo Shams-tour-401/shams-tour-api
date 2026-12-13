@@ -4,13 +4,13 @@ const { pool } = require('../../config/db');
 // GET /api/circuits - Liste tous les circuits
 async function getAllCircuits(req, res) {
   try {
-    const [rows] = await pool.query(`
+    const result = await pool.query(`
       SELECT c.*, d.nom AS destination_nom
       FROM circuit c
       JOIN destination d ON d.id = 1
       ORDER BY c.duree_jours, c.nom
     `);
-    res.json(rows);
+    res.json(result.rows);
   } catch (error) {
     console.error('Erreur getAllCircuits :', error);
     res.status(500).json({ error: 'Erreur serveur' });
@@ -21,34 +21,32 @@ async function getAllCircuits(req, res) {
 async function getCircuitById(req, res) {
   try {
     const { id } = req.params;
+    const circuitResult = await pool.query('SELECT * FROM circuit WHERE id = $1', [id]);
+    if (circuitResult.rows.length === 0) return res.status(404).json({ error: 'Circuit non trouvé' });
 
-    const [circuitRows] = await pool.query(
-      'SELECT * FROM circuit WHERE id = ?',
-      [id]
-    );
-
-    if (circuitRows.length === 0) {
-      return res.status(404).json({ error: 'Circuit non trouvé' });
-    }
-
-    const [jours] = await pool.query(`
-      SELECT * FROM jour_circuit
-      WHERE circuit_id = ?
-      ORDER BY position
-    `, [id]);
+    const joursResult = await pool.query('SELECT * FROM jour_circuit WHERE circuit_id = $1 ORDER BY position', [id]);
+    const jours = joursResult.rows;
 
     for (const jour of jours) {
-      const [elements] = await pool.query(`
-        SELECT ej.*, a.nom AS activite_nom, a.duree_min AS activite_duree
+      const elementsResult = await pool.query(`
+        SELECT 
+          ej.*, 
+          a.nom AS activite_nom, 
+          a.duree_min AS activite_duree,
+          (SELECT t.prix_vente FROM tarif t 
+           WHERE t.activite_id = a.id 
+             AND t.statut = 'confirme' 
+             AND t.unite = 'par_adulte' 
+           LIMIT 1) AS prix_vente
         FROM element_jour ej
         LEFT JOIN activite a ON ej.activite_id = a.id
-        WHERE ej.jour_circuit_id = ?
+        WHERE ej.jour_circuit_id = $1
         ORDER BY ej.position
       `, [jour.id]);
-      jour.elements = elements;
+      jour.elements = elementsResult.rows;
     }
 
-    res.json({ ...circuitRows[0], jours });
+    res.json({ ...circuitResult.rows[0], jours });
   } catch (error) {
     console.error('Erreur getCircuitById :', error);
     res.status(500).json({ error: 'Erreur serveur' });
@@ -67,24 +65,25 @@ async function createCircuit(req, res) {
       return res.status(400).json({ error: 'Champs obligatoires manquants' });
     }
 
-    const [result] = await pool.query(`
+    const result = await pool.query(`
       INSERT INTO circuit (
         nom, description, duree_jours,
         etiquettes, rythme, profils_adaptes,
         jours_permutables, statut
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, 'brouillon')
+      ) VALUES ($1, $2, $3, $4, $5, $6, $7, 'brouillon')
+      RETURNING id
     `, [
       nom, description, duree_jours,
       etiquettes, rythme || 'equilibre', profils_adaptes,
       jours_permutables || 0
     ]);
 
-    const circuitId = result.insertId;
+    const circuitId = result.rows[0].id;
 
     for (let i = 1; i <= duree_jours; i++) {
       await pool.query(`
         INSERT INTO jour_circuit (circuit_id, position, titre)
-        VALUES (?, ?, ?)
+        VALUES ($1, $2, $3)
       `, [circuitId, i, `Jour ${i}`]);
     }
 
@@ -107,19 +106,19 @@ async function updateCircuit(req, res) {
       etiquettes, rythme, profils_adaptes, jours_permutables
     } = req.body;
 
-    const [result] = await pool.query(`
+    const result = await pool.query(`
       UPDATE circuit SET
-        nom = ?, description = ?, duree_jours = ?,
-        etiquettes = ?, rythme = ?, profils_adaptes = ?,
-        jours_permutables = ?
-      WHERE id = ?
+        nom = $1, description = $2, duree_jours = $3,
+        etiquettes = $4, rythme = $5, profils_adaptes = $6,
+        jours_permutables = $7
+      WHERE id = $8
     `, [
       nom, description, duree_jours,
       etiquettes, rythme, profils_adaptes,
       jours_permutables || 0, id
     ]);
 
-    if (result.affectedRows === 0) {
+    if (result.rowCount === 0) {
       return res.status(404).json({ error: 'Circuit non trouvé' });
     }
 
@@ -134,7 +133,7 @@ async function updateCircuit(req, res) {
 async function deleteCircuit(req, res) {
   try {
     const { id } = req.params;
-    await pool.query('DELETE FROM circuit WHERE id = ?', [id]);
+    await pool.query('DELETE FROM circuit WHERE id = $1', [id]);
     res.json({ message: 'Circuit supprimé' });
   } catch (error) {
     console.error('Erreur deleteCircuit :', error);
@@ -147,48 +146,48 @@ async function publierCircuit(req, res) {
   try {
     const { id } = req.params;
 
-    const [circuits] = await pool.query(
-      'SELECT * FROM circuit WHERE id = ?',
+    const circuitsResult = await pool.query(
+      'SELECT * FROM circuit WHERE id = $1',
       [id]
     );
 
-    if (circuits.length === 0) {
+    if (circuitsResult.rows.length === 0) {
       return res.status(404).json({ error: 'Circuit non trouvé' });
     }
 
-    const [jours] = await pool.query(
-      'SELECT * FROM jour_circuit WHERE circuit_id = ? ORDER BY position',
+    const joursResult = await pool.query(
+      'SELECT * FROM jour_circuit WHERE circuit_id = $1 ORDER BY position',
       [id]
     );
 
     const problemes = [];
 
-    for (const jour of jours) {
-      const [elements] = await pool.query(`
+    for (const jour of joursResult.rows) {
+      const elementsResult = await pool.query(`
         SELECT ej.*, a.nom AS activite_nom, a.statut_actif,
                a.duree_min AS activite_duree
         FROM element_jour ej
         LEFT JOIN activite a ON ej.activite_id = a.id
-        WHERE ej.jour_circuit_id = ?
+        WHERE ej.jour_circuit_id = $1
       `, [jour.id]);
 
-      if (elements.length === 0) {
+      if (elementsResult.rows.length === 0) {
         problemes.push(`${jour.titre} : aucun élément`);
       }
 
-      for (const el of elements) {
+      for (const el of elementsResult.rows) {
         if (el.type === 'activite' && el.activite_id) {
           if (!el.statut_actif) {
             problemes.push(`${jour.titre} : activité "${el.activite_nom}" désactivée`);
           }
 
-          const [tarifs] = await pool.query(`
+          const tarifsResult = await pool.query(`
             SELECT id FROM tarif
-            WHERE activite_id = ? AND statut = 'confirme'
+            WHERE activite_id = $1 AND statut = 'confirme'
             LIMIT 1
           `, [el.activite_id]);
 
-          if (tarifs.length === 0) {
+          if (tarifsResult.rows.length === 0) {
             problemes.push(`${jour.titre} : activité "${el.activite_nom}" sans tarif confirmé`);
           }
         }
@@ -207,7 +206,7 @@ async function publierCircuit(req, res) {
     }
 
     await pool.query(
-      'UPDATE circuit SET statut = "publie" WHERE id = ?',
+      "UPDATE circuit SET statut = 'publie' WHERE id = $1",
       [id]
     );
 
@@ -230,19 +229,20 @@ async function ajouterElement(req, res) {
       return res.status(400).json({ error: 'Type et durée obligatoires' });
     }
 
-    const [maxPos] = await pool.query(
-      'SELECT COALESCE(MAX(position), 0) + 1 AS pos FROM element_jour WHERE jour_circuit_id = ?',
+    const maxPosResult = await pool.query(
+      'SELECT COALESCE(MAX(position), 0) + 1 AS pos FROM element_jour WHERE jour_circuit_id = $1',
       [jourId]
     );
 
-    const position = maxPos[0].pos;
+    const position = maxPosResult.rows[0].pos;
 
-    const [result] = await pool.query(`
+    const result = await pool.query(`
       INSERT INTO element_jour (
         jour_circuit_id, type, activite_id,
         lieu_depart_id, lieu_arrivee_id,
         duree_min, position
-      ) VALUES (?, ?, ?, ?, ?, ?, ?)
+      ) VALUES ($1, $2, $3, $4, $5, $6, $7)
+      RETURNING id
     `, [
       jourId, type, activite_id || null,
       lieu_depart_id || null, lieu_arrivee_id || null,
@@ -251,7 +251,7 @@ async function ajouterElement(req, res) {
 
     res.status(201).json({ 
       message: 'Élément ajouté', 
-      id: result.insertId 
+      id: result.rows[0].id 
     });
   } catch (error) {
     console.error('Erreur ajouterElement :', error);
@@ -263,7 +263,7 @@ async function ajouterElement(req, res) {
 async function supprimerElement(req, res) {
   try {
     const { elementId } = req.params;
-    await pool.query('DELETE FROM element_jour WHERE id = ?', [elementId]);
+    await pool.query('DELETE FROM element_jour WHERE id = $1', [elementId]);
     res.json({ message: 'Élément supprimé' });
   } catch (error) {
     console.error('Erreur supprimerElement :', error);
@@ -278,7 +278,6 @@ async function rechercherCircuits(req, res) {
     const { calculerPrix } = require('../moteur/prix');
     const criteres = req.body;
     
-    // 1. Obtenir les circuits filtrés et classés par le moteur
     const resultatMoteur = await selectionnerCircuits(criteres);
     const { circuits, rejets } = resultatMoteur;
     
@@ -291,29 +290,41 @@ async function rechercherCircuits(req, res) {
       });
     }
 
-    // 2. Pour chaque circuit, on récupère le détail et on calcule le prix
     const reponse = await Promise.all(circuits.map(async (r) => {
       
-      // Récupérer les éléments du circuit
-      const [elements] = await pool.query(`
-        SELECT ej.*, a.nom AS activite_nom, t.prix_vente, t.unite
+      const elementsResult = await pool.query(`
+        SELECT 
+          ej.*, 
+          jc.position AS jour, 
+          a.nom AS activite_nom,
+          (SELECT t.prix_vente FROM tarif t 
+           WHERE t.activite_id = a.id 
+             AND t.statut = 'confirme' 
+             AND t.unite = 'par_adulte' 
+           LIMIT 1) AS prix_vente,
+          (SELECT t.unite FROM tarif t 
+           WHERE t.activite_id = a.id 
+             AND t.statut = 'confirme' 
+             AND t.unite = 'par_adulte' 
+           LIMIT 1) AS unite
         FROM element_jour ej
         JOIN jour_circuit jc ON ej.jour_circuit_id = jc.id
         LEFT JOIN activite a ON ej.activite_id = a.id
-        LEFT JOIN tarif t ON a.id = t.activite_id AND t.statut = 'confirme'
-        WHERE jc.circuit_id = ?
+        WHERE jc.circuit_id = $1
         ORDER BY jc.position, ej.position
       `, [r.circuit.id]);
+      
+      const elements = elementsResult.rows;
 
-      // Préparer les données pour le moteur de prix
-      const activites = elements.filter(e => e.type === 'activite' && e.prix_vente).map(e => ({
-        nom: e.activite_nom,
-        unite: e.unite,
-        prix_vente: e.prix_vente,
-        prix_enfant: Math.round(e.prix_vente / 2) // Simplification : enfant = moitié prix
-      }));
+      const activites = elements
+        .filter(e => e.type === 'activite' && e.prix_vente)
+        .map(e => ({
+          nom: e.activite_nom,
+          unite: e.unite,
+          prix_vente: e.prix_vente,
+          prix_enfant: Math.round(e.prix_vente / 2)
+        }));
 
-      // Calculer le prix
       const calcul = calculerPrix({
         activites,
         adultes: criteres.adultes || 2,
@@ -323,6 +334,21 @@ async function rechercherCircuits(req, res) {
         fraisDossier: 20000
       });
 
+      const raisons = [];
+      if (r.criteres_matches && r.criteres_matches.envies && r.criteres_matches.envies.length > 0) {
+        raisons.push(`vos envies de ${r.criteres_matches.envies.join(' et ')}`);
+      }
+      if (r.criteres_matches && r.criteres_matches.rythme) {
+        raisons.push(`rythme ${r.criteres_matches.rythme}`);
+      }
+      if (r.criteres_matches && r.criteres_matches.profil) {
+        raisons.push(`adapté aux ${r.criteres_matches.profil}s`);
+      }
+
+      const raisonTexte = raisons.length > 0 
+        ? `Ce circuit correspond à ${raisons.join(', ')}.` 
+        : "Ce circuit correspond à votre recherche.";
+
       return {
         id: r.circuit.id,
         nom: r.circuit.nom,
@@ -331,8 +357,8 @@ async function rechercherCircuits(req, res) {
         rythme: r.circuit.rythme,
         score: r.score,
         prix_estime: calcul.total,
-        raison: genererRaison(r.circuit, criteres),
-        elements: elements // On renvoie les éléments pour l'écran Programme (E4)
+        raison: raisonTexte,
+        elements: elements
       };
     }));
 
@@ -347,40 +373,25 @@ async function rechercherCircuits(req, res) {
   }
 }
 
-// Fonction utilitaire pour générer la raison du choix
-function genererRaison(circuit, criteres) {
-  const raisons = [];
-  const etiquettes = (circuit.etiquettes || '').split(',');
-  
-  if (criteres.envies) {
-    const enviesCommunes = criteres.envies.filter(e => etiquettes.includes(e));
-    if (enviesCommunes.length > 0) {
-      raisons.push(`correspond à vos envies de ${enviesCommunes.join(' et ')}`);
-    }
-  }
-  
-  if (circuit.rythme === criteres.rythme) {
-    raisons.push(`rythme ${criteres.rythme}`);
-  }
-  
-  if (raisons.length === 0) return "Correspond à vos critères de recherche";
-  return "Ce circuit " + raisons.join(' et ');
-}
-
 // POST /api/circuits/recalculer - Recalculer le prix après suppression
 async function recalculerPrix(req, res) {
   try {
     const { elements, adultes, enfants, ages_enfants } = req.body;
     const { calculerPrix } = require('../moteur/prix');
 
-    // On récupère uniquement les activités qui ont un prix
-    const activites = elements
+    // On déduplique les éléments
+    const elementsUniques = Array.from(
+      new Map(elements.map(e => [e.id, e])).values()
+    );
+
+    // ✅ On prépare les activités en séparant bien l'adulte et l'enfant
+    const activites = elementsUniques
       .filter(e => e.type === 'activite' && e.prix_vente)
       .map(e => ({
         nom: e.activite_nom,
-        unite: e.unite,
+        unite: e.unite, // 'par_adulte' ou 'par_enfant'
         prix_vente: e.prix_vente,
-        prix_enfant: Math.round(e.prix_vente / 2)
+        prix_enfant: e.prix_enfant // On récupère le vrai prix enfant
       }));
 
     const calcul = calculerPrix({
@@ -388,8 +399,9 @@ async function recalculerPrix(req, res) {
       adultes: adultes || 2,
       enfants: enfants || 0,
       agesEnfants: ages_enfants || [],
-      vehicule: { prix_vente: 200000, capacite: 4 },
-      fraisDossier: 20000
+      // ✅ On ne met le véhicule et les frais QUE si demandé par le mobile
+      vehicule: req.body.inclureVehicule ? { prix_vente: 200000, capacite: 4 } : null,
+      fraisDossier: req.body.inclureFraisDossier ? 20000 : 0
     });
 
     res.json({ nouveau_prix: calcul.total, details: calcul.lignes });
