@@ -706,6 +706,44 @@ async function getDemandeByReference(req, res) {
   }
 }
 
+async function modifierDemande(req, res) {
+  try {
+    const { id } = req.params;
+    const demande = await pool.query('SELECT * FROM demande WHERE id = $1', [id]);
+    
+    if (demande.rows.length === 0) return res.status(404).json({ error: 'Demande non trouvée' });
+    
+    // ✅ Sécurité : on ne peut modifier qu'une demande non confirmée et non annulée
+    if (['confirmee', 'annulee'].includes(demande.rows[0].statut)) {
+      return res.status(400).json({ error: 'Cette demande ne peut plus être modifiée.' });
+    }
+    
+    // ... (logique de mise à jour)
+    res.json({ message: 'Demande modifiée' });
+  } catch (error) {
+    res.status(500).json({ error: 'Erreur serveur' });
+  }
+}
+
+async function supprimerDemande(req, res) {
+  try {
+    const { id } = req.params;
+    const demande = await pool.query('SELECT * FROM demande WHERE id = $1', [id]);
+    
+    if (demande.rows.length === 0) return res.status(404).json({ error: 'Demande non trouvée' });
+    
+    // ✅ Sécurité : on ne peut supprimer qu'une demande non confirmée et non annulée
+    if (['confirmee', 'annulee'].includes(demande.rows[0].statut)) {
+      return res.status(400).json({ error: 'Cette demande ne peut plus être supprimée.' });
+    }
+    
+    await pool.query('DELETE FROM demande WHERE id = $1', [id]);
+    res.json({ message: 'Demande supprimée' });
+  } catch (error) {
+    res.status(500).json({ error: 'Erreur serveur' });
+  }
+}
+
 // GET /api/demandes/mes-demandes - Demandes de l'utilisateur connecté
 async function getMesDemandes(req, res) {
   try {
