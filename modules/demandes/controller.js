@@ -775,17 +775,19 @@ async function supprimerDemande(req, res) {
   }
 }
 
+
 // GET /api/demandes/mes-demandes - Demandes de l'utilisateur connecté
 async function getMesDemandes(req, res) {
   try {
     const userId = req.utilisateur.id;
-    
+
     const result = await pool.query(`
       SELECT 
         d.*,
-        dest.nom AS destination_nom
+        dest.nom AS destination_nom,
+        CASE WHEN d.sans_circuit = 0 THEN 'circuit' ELSE 'activite' END AS type_demande
       FROM demande d
-      JOIN destination dest ON d.destination_id = dest.id
+      LEFT JOIN destination dest ON dest.id = d.destination_id
       WHERE d.utilisateur_id = $1
       ORDER BY d.date_creation DESC
     `, [userId]);
