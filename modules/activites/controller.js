@@ -73,13 +73,23 @@ async function getActiviteById(req, res) {
       return res.status(404).json({ error: 'Activité non trouvée' });
     }
 
+    const activite = result.rows[0];
+
+    // ✅ RÉCUPÉRATION DES PHOTOS (ajouté ici !)
+    const photoResult = await pool.query(
+      'SELECT fichier FROM photo WHERE activite_id = $1', 
+      [id]
+    );
+    activite.photos_urls = photoResult.rows.map(p => p.fichier);
+
+    // On récupère aussi la liste complète des tarifs
     const tarifsResult = await pool.query(
       'SELECT * FROM tarif WHERE activite_id = $1',
       [id]
     );
 
     res.json({ 
-      ...result.rows[0], 
+      ...activite, 
       tarifs: tarifsResult.rows 
     });
   } catch (error) {
@@ -114,7 +124,7 @@ async function createActivite(req, res) {
       nom, description, categorie, lieu_id, duree_min,
       creneaux, plage_debut, plage_fin,
       age_min || 0, age_max || null, effectif_min || 1, effectif_max || 12,
-      dependance_meteo || 0, inclus, non_inclus, prix_minimal || null // ✅ Correction : virgule en trop supprimée
+      dependance_meteo || 0, inclus, non_inclus, prix_minimal || null
     ]);
 
     res.status(201).json({ 
@@ -138,7 +148,6 @@ async function updateActivite(req, res) {
       dependance_meteo, inclus, non_inclus, prix_minimal
     } = req.body;
 
-    // ✅ Correction de la requête SQL (un seul WHERE)
     const result = await pool.query(`
       UPDATE activite SET
         nom = $1, description = $2, categorie = $3, lieu_id = $4, duree_min = $5,
