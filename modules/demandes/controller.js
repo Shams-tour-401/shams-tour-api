@@ -18,12 +18,11 @@ function genererJeton() {
 }
 
 // POST /api/demandes - Créer une demande
-
-// POST /api/demandes - Créer une demande
 async function creerDemande(req, res) {
   try {
     const {
       destination_id,
+      sans_circuit,
       date_depart,
       nombre_jours,
       adultes,
@@ -44,6 +43,10 @@ async function creerDemande(req, res) {
 
     // Récupérer l'identifiant depuis le token authentifié
     const userId = req.utilisateur ? req.utilisateur.id : null;
+
+    // ✅ DÉCLARER LA VARIABLE EN PREMIER, AVANT TOUTE UTILISATION
+    const sansCircuitNormalise = Number(sans_circuit) === 1 ? 1 : 0;
+    console.log('🔍 sans_circuit reçu:', sans_circuit, '→ normalisé:', sansCircuitNormalise);
 
     // Vérification des champs obligatoires
     if (
@@ -111,61 +114,71 @@ async function creerDemande(req, res) {
 
     // Enregistrer la demande
     const result = await pool.query(`
-  INSERT INTO demande (
-    reference,
-    jeton_suivi,
-    cle_envoi,
-    statut,
-    destination_id,
-    date_depart,
-    nombre_jours,
-    adultes,
-    enfants,
-    ages_enfants,
-    profil,
-    envies,
-    rythme,
-    budget,
-    budget_type,
-    nom_client,
-    telephone,
-    creneau_rappel,
-    commentaire,
-    prix_estime,
-    utilisateur_id
-  )
-  VALUES (
-    $1, $2, $3, 'demande_recue',
-    $4, $5, $6, $7, $8, $9,
-    $10, $11, $12, $13, $14,
-    $15, $16, $17, $18,
-    $19, $20
-  )
-  RETURNING id
-`, [
-  reference,
-  jeton,
-  cle_envoi,
-  destination_id,
-  date_depart,
-  nombre_jours,
-  adultes,
-  enfants,
-  JSON.stringify(ages_enfants),
-  profil,
-  Array.isArray(envies) ? envies.join(',') : String(envies || ''),
-  rythme,
-  budget ?? null,
-  budget_type ?? null,
-  nom_client,
-  telephone,
-  creneau_rappel ?? null,
-  commentaire ?? null,
-  prix_estime || 0,
-  userId
-]);
+      INSERT INTO demande (
+        reference,
+        jeton_suivi,
+        cle_envoi,
+        statut,
+        destination_id,
+        sans_circuit,
+        date_depart,
+        nombre_jours,
+        adultes,
+        enfants,
+        ages_enfants,
+        profil,
+        envies,
+        rythme,
+        budget,
+        budget_type,
+        nom_client,
+        telephone,
+        creneau_rappel,
+        commentaire,
+        prix_estime,
+        utilisateur_id
+      )
+      VALUES (
+        $1, $2, $3, 'demande_recue',
+        $4, $5,
+        $6, $7, $8, $9, $10,
+        $11, $12, $13, $14, $15,
+        $16, $17, $18, $19,
+        $20, $21
+      )
+      RETURNING id
+    `, [
+      reference,
+      jeton,
+      cle_envoi,
+      destination_id,
+      sansCircuitNormalise,
+      date_depart,
+      nombre_jours,
+      adultes,
+      enfants,
+      JSON.stringify(ages_enfants),
+      profil,
+      Array.isArray(envies) ? envies.join(',') : String(envies || ''),
+      rythme,
+      budget ?? null,
+      budget_type ?? null,
+      nom_client,
+      telephone,
+      creneau_rappel ?? null,
+      commentaire ?? null,
+      prix_estime || 0,
+      userId
+    ]);
 
     const demandeId = result.rows[0].id;
+
+    // ✅ Vérifier ce qui a été écrit en base
+    const verif = await pool.query(
+      'SELECT id, reference, sans_circuit FROM demande WHERE id = $1',
+      [demandeId]
+    );
+    console.log('✅ ÉCRIT EN BASE:', verif.rows[0]);
 
     // Enregistrer l'événement initial
     await pool.query(`
@@ -199,15 +212,17 @@ async function creerDemande(req, res) {
   }
 }
 
-
 // GET /api/demandes/suivi/:jeton
 async function getDemandeByJeton(req, res) {
   try {
     const { jeton } = req.params;
     const result = await pool.query(`
-      SELECT d.*, dest.nom AS destination_nom
+      SELECT 
+        d.*, 
+        dest.nom AS destination_nom,
+        CASE WHEN d.sans_circuit = 0 THEN 'circuit' ELSE 'activite' END AS type_demande
       FROM demande d
-      JOIN destination dest ON d.destination_id = dest.id
+      LEFT JOIN destination dest ON dest.id = d.destination_id
       WHERE d.jeton_suivi = $1
     `, [jeton]);
 
@@ -256,9 +271,13 @@ async function getAllDemandes(req, res) {
   try {
     const { statut, conseiller_id } = req.query;
     let query = `
-      SELECT d.*, dest.nom AS destination_nom, u.nom_complet AS conseiller_nom
+      SELECT 
+        d.*, 
+        dest.nom AS destination_nom, 
+        u.nom_complet AS conseiller_nom,
+        CASE WHEN d.sans_circuit = 0 THEN 'circuit' ELSE 'activite' END AS type_demande
       FROM demande d
-      JOIN destination dest ON d.destination_id = dest.id
+      LEFT JOIN destination dest ON dest.id = d.destination_id
       LEFT JOIN utilisateur u ON d.conseiller_id = u.id
     `;
     const params = [];
@@ -298,7 +317,6 @@ async function getAllDemandes(req, res) {
 }
 
 // Détecter les doublons
-// Détecter les doublons
 async function detecterDoublons(demande) {
   try {
     const result = await pool.query(`
@@ -326,15 +344,18 @@ async function detecterDoublons(demande) {
   }
 }
 
-
 // GET /api/demandes/:id
 async function getDemandeById(req, res) {
   try {
     const { id } = req.params;
     const result = await pool.query(`
-      SELECT d.*, dest.nom AS destination_nom, u.nom_complet AS conseiller_nom
+      SELECT 
+        d.*, 
+        dest.nom AS destination_nom, 
+        u.nom_complet AS conseiller_nom,
+        CASE WHEN d.sans_circuit = 0 THEN 'circuit' ELSE 'activite' END AS type_demande
       FROM demande d
-      JOIN destination dest ON d.destination_id = dest.id
+      LEFT JOIN destination dest ON dest.id = d.destination_id
       LEFT JOIN utilisateur u ON d.conseiller_id = u.id
       WHERE d.id = $1
     `, [id]);
@@ -472,8 +493,7 @@ async function changerStatut(req, res) {
 async function verifierReglesTransition(demande, ancienStatut, nouveauStatut, utilisateur, motif) {
   const erreurs = [];
 
-    // RÈGLE ABSOLUE : Une demande confirmée ne peut plus changer de statut
-  // (sauf par un administrateur pour l'annuler, mais jamais pour revenir en arrière)
+  // RÈGLE ABSOLUE : Une demande confirmée ne peut plus changer de statut
   if (ancienStatut === 'confirmee') {
     if (nouveauStatut !== 'annulee') {
       erreurs.push('Une demande confirmée ne peut plus être modifiée. Seule l\'annulation par un administrateur est possible.');
@@ -481,7 +501,7 @@ async function verifierReglesTransition(demande, ancienStatut, nouveauStatut, ut
     if (utilisateur.role !== 'administrateur' && nouveauStatut === 'annulee') {
       erreurs.push('Seul un administrateur peut annuler une demande confirmée.');
     }
-    return erreurs; // On arrête là pour les autres règles
+    return erreurs;
   }
 
   if (ancienStatut === 'confirmee' && utilisateur.role !== 'administrateur') {
@@ -673,9 +693,12 @@ async function getDemandeByReference(req, res) {
   try {
     const { reference } = req.params;
     const result = await pool.query(`
-      SELECT d.*, dest.nom AS destination_nom
+      SELECT 
+        d.*, 
+        dest.nom AS destination_nom,
+        CASE WHEN d.sans_circuit = 0 THEN 'circuit' ELSE 'activite' END AS type_demande
       FROM demande d
-      JOIN destination dest ON d.destination_id = dest.id
+      LEFT JOIN destination dest ON dest.id = d.destination_id
       WHERE d.reference = $1
     `, [reference]);
 
@@ -706,6 +729,7 @@ async function getDemandeByReference(req, res) {
   }
 }
 
+// PUT /api/demandes/:id
 async function modifierDemande(req, res) {
   try {
     const { id } = req.params;
@@ -724,10 +748,16 @@ async function modifierDemande(req, res) {
       return res.status(400).json({ error: 'Cette demande ne peut plus être modifiée.' });
     }
 
+    // ✅ Sécurité circuit : ignorer nombre_jours si c'est un circuit
+    const estCircuit = Number(demande.rows[0].sans_circuit) === 0;
+    const nombreJoursFinal = estCircuit
+      ? demande.rows[0].nombre_jours
+      : (nombre_jours ?? demande.rows[0].nombre_jours);
+
     await pool.query(`
       UPDATE demande SET
         date_depart = COALESCE($1, date_depart),
-        nombre_jours = COALESCE($2, nombre_jours),
+        nombre_jours = $2,
         adultes = COALESCE($3, adultes),
         enfants = COALESCE($4, enfants),
         ages_enfants = COALESCE($5, ages_enfants),
@@ -736,7 +766,7 @@ async function modifierDemande(req, res) {
         commentaire = COALESCE($8, commentaire)
       WHERE id = $9
     `, [
-      date_depart, nombre_jours, adultes, enfants,
+      date_depart, nombreJoursFinal, adultes, enfants,
       ages_enfants ? JSON.stringify(ages_enfants) : null,
       nom_client, telephone, commentaire, id
     ]);
@@ -748,6 +778,7 @@ async function modifierDemande(req, res) {
   }
 }
 
+// DELETE /api/demandes/:id
 async function supprimerDemande(req, res) {
   try {
     const { id } = req.params;
@@ -757,12 +788,10 @@ async function supprimerDemande(req, res) {
       return res.status(404).json({ error: 'Demande non trouvée' });
     }
 
-    // ✅ Sécurité : on ne peut supprimer qu'une demande non confirmée et non annulée
     if (['confirmee', 'annulee'].includes(demande.rows[0].statut)) {
       return res.status(400).json({ error: 'Cette demande ne peut plus être supprimée.' });
     }
 
-    // Supprimer les dépendances (événements, notes, propositions)
     await pool.query('DELETE FROM evenement WHERE demande_id = $1', [id]);
     await pool.query('DELETE FROM note WHERE demande_id = $1', [id]);
     await pool.query('DELETE FROM proposition WHERE demande_id = $1', [id]);
@@ -774,7 +803,6 @@ async function supprimerDemande(req, res) {
     res.status(500).json({ error: 'Erreur serveur' });
   }
 }
-
 
 // GET /api/demandes/mes-demandes - Demandes de l'utilisateur connecté
 async function getMesDemandes(req, res) {
@@ -824,8 +852,8 @@ module.exports = {
   ajouterNote,
   enregistrerAppel,
   verifierReglesTransition,
- getMesDemandes, 
+  getMesDemandes,
   detecterDoublons,
-  modifierDemande,   
+  modifierDemande,
   supprimerDemande
 };
