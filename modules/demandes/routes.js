@@ -1,77 +1,47 @@
-
+// modules/demandes/routes.js
 const express = require('express');
 const router = express.Router();
-
 const controller = require('./controller');
 const { verifierToken } = require('../../middlewares/auth');
 
 // ========================================
-// ROUTES VOYAGEUR
+// ROUTES PUBLIQUES (voyageur)
 // ========================================
 
-// modules/demandes/routes.js
-router.put('/:id', verifierToken, controller.modifierDemande);
-router.delete('/:id', verifierToken, controller.supprimerDemande);
+// Suivi par référence / jeton
+router.get('/suivi/ref/:reference', controller.getDemandeByReference);
+router.get('/suivi/:jeton', controller.getDemandeByJeton);
+
+// ========================================
+// ROUTES PROTÉGÉES (voyageur connecté)
+// ========================================
 
 // Créer une demande
 router.post('/', verifierToken, controller.creerDemande);
 
-// Consulter une demande avec sa référence
-router.get(
-  '/suivi/ref/:reference',
-  controller.getDemandeByReference
-);
+// Mes demandes
+router.get('/mes-demandes', verifierToken, controller.getMesDemandes);
 
-// Consulter une demande avec son jeton
-router.get(
-  '/suivi/:jeton',
-  controller.getDemandeByJeton
-);
+// Modifier une demande (seulement si non confirmée/annulée)
+router.put('/:id', verifierToken, controller.modifierDemande);
 
-// Consulter les demandes de l'utilisateur connecté
-router.get(
-  '/mes-demandes',
-  verifierToken,
-  controller.getMesDemandes
-);
+// Supprimer une demande (seulement si non confirmée/annulée)
+router.delete('/:id', verifierToken, controller.supprimerDemande);
 
 // ========================================
-// ROUTES DE GESTION DES DEMANDES
+// ROUTES ADMIN (gestion des demandes)
 // ========================================
 
 // Liste des demandes
-router.get(
-  '/',
-  verifierToken,
-  controller.getAllDemandes
-);
+router.get('/', verifierToken, controller.getAllDemandes);
 
 // Détail d'une demande
-router.get(
-  '/:id',
-  verifierToken,
-  controller.getDemandeById
-);
+router.get('/:id', verifierToken, controller.getDemandeById);
 
-// Modifier le statut
-router.put(
-  '/:id/statut',
-  verifierToken,
-  controller.changerStatut
-);
-
-// Ajouter une note
-router.post(
-  '/:id/notes',
-  verifierToken,
-  controller.ajouterNote
-);
-
-// Enregistrer un appel
-router.post(
-  '/:id/appels',
-  verifierToken,
-  controller.enregistrerAppel
-);
+// ⚠️ IMPORTANT : Ces routes spécifiques DOIVENT être déclarées AVANT /:id
+// pour ne pas être interprétées comme un ID.
+router.put('/:id/statut', verifierToken, controller.changerStatut);
+router.post('/:id/notes', verifierToken, controller.ajouterNote);
+router.post('/:id/appels', verifierToken, controller.enregistrerAppel);
 
 module.exports = router;
