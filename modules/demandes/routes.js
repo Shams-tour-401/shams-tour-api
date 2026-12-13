@@ -9,6 +9,10 @@ const { verifierToken } = require('../../middlewares/auth');
 // ROUTES VOYAGEUR
 // ========================================
 
+// modules/demandes/routes.js
+router.put('/:id', verifierToken, controller.modifierDemande);
+router.delete('/:id', verifierToken, controller.supprimerDemande);
+
 // Créer une demande
 router.post('/', verifierToken, controller.creerDemande);
 
