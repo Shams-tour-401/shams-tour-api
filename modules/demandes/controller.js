@@ -472,6 +472,18 @@ async function changerStatut(req, res) {
 async function verifierReglesTransition(demande, ancienStatut, nouveauStatut, utilisateur, motif) {
   const erreurs = [];
 
+    // RÈGLE ABSOLUE : Une demande confirmée ne peut plus changer de statut
+  // (sauf par un administrateur pour l'annuler, mais jamais pour revenir en arrière)
+  if (ancienStatut === 'confirmee') {
+    if (nouveauStatut !== 'annulee') {
+      erreurs.push('Une demande confirmée ne peut plus être modifiée. Seule l\'annulation par un administrateur est possible.');
+    }
+    if (utilisateur.role !== 'administrateur' && nouveauStatut === 'annulee') {
+      erreurs.push('Seul un administrateur peut annuler une demande confirmée.');
+    }
+    return erreurs; // On arrête là pour les autres règles
+  }
+
   if (ancienStatut === 'confirmee' && utilisateur.role !== 'administrateur') {
     if (nouveauStatut === 'annulee') {
       erreurs.push('Seul un administrateur peut annuler une demande confirmée');
