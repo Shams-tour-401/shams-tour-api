@@ -37,7 +37,12 @@ async function getCircuitById(req, res) {
            WHERE t.activite_id = a.id 
              AND t.statut = 'confirme' 
              AND t.unite = 'par_adulte' 
-           LIMIT 1) AS prix_vente
+           LIMIT 1) AS prix_vente,
+          (SELECT t.prix_vente FROM tarif t 
+           WHERE t.activite_id = a.id 
+             AND t.statut = 'confirme' 
+             AND t.unite = 'par_enfant' 
+           LIMIT 1) AS prix_enfant
         FROM element_jour ej
         LEFT JOIN activite a ON ej.activite_id = a.id
         WHERE ej.jour_circuit_id = $1
@@ -302,6 +307,11 @@ async function rechercherCircuits(req, res) {
              AND t.statut = 'confirme' 
              AND t.unite = 'par_adulte' 
            LIMIT 1) AS prix_vente,
+          (SELECT t.prix_vente FROM tarif t 
+           WHERE t.activite_id = a.id 
+             AND t.statut = 'confirme' 
+             AND t.unite = 'par_enfant' 
+           LIMIT 1) AS prix_enfant,
           (SELECT t.unite FROM tarif t 
            WHERE t.activite_id = a.id 
              AND t.statut = 'confirme' 
@@ -322,7 +332,7 @@ async function rechercherCircuits(req, res) {
           nom: e.activite_nom,
           unite: e.unite,
           prix_vente: e.prix_vente,
-          prix_enfant: Math.round(e.prix_vente / 2)
+          prix_enfant: e.prix_enfant || 0  // ✅ Vrai prix depuis la table tarif
         }));
 
       const calcul = calculerPrix({
@@ -389,9 +399,9 @@ async function recalculerPrix(req, res) {
       .filter(e => e.type === 'activite' && e.prix_vente)
       .map(e => ({
         nom: e.activite_nom,
-        unite: e.unite, // 'par_adulte' ou 'par_enfant'
+        unite: e.unite,
         prix_vente: e.prix_vente,
-        prix_enfant: e.prix_enfant // On récupère le vrai prix enfant
+        prix_enfant: e.prix_enfant || 0  // ✅ Vrai prix enfant
       }));
 
     const calcul = calculerPrix({
@@ -399,7 +409,6 @@ async function recalculerPrix(req, res) {
       adultes: adultes || 2,
       enfants: enfants || 0,
       agesEnfants: ages_enfants || [],
-      // ✅ On ne met le véhicule et les frais QUE si demandé par le mobile
       vehicule: req.body.inclureVehicule ? { prix_vente: 200000, capacite: 4 } : null,
       fraisDossier: req.body.inclureFraisDossier ? 20000 : 0
     });
