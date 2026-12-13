@@ -792,5 +792,7 @@ module.exports = {
   enregistrerAppel,
   verifierReglesTransition,
  getMesDemandes, 
-  detecterDoublons
+  detecterDoublons,
+  modifierDemande,   
+  supprimerDemande
 };
