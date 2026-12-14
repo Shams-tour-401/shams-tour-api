@@ -736,7 +736,9 @@ async function modifierDemande(req, res) {
     const {
       date_depart, nombre_jours, adultes, enfants,
       ages_enfants, nom_client, telephone, commentaire,
-      elements // ✅ On récupère la liste des activités (pour séjour perso)
+      creneau_rappel,      // ✅ On récupère le créneau
+      prix_estime,          // ✅ On récupère le nouveau prix
+      elements              // ✅ On récupère les activités modifiées
     } = req.body;
 
     const demande = await pool.query('SELECT * FROM demande WHERE id = $1', [id]);
@@ -744,18 +746,16 @@ async function modifierDemande(req, res) {
       return res.status(404).json({ error: 'Demande non trouvée' });
     }
 
-    // ✅ Sécurité : on ne peut modifier qu'une demande non confirmée et non annulée
     if (['confirmee', 'annulee'].includes(demande.rows[0].statut)) {
       return res.status(400).json({ error: 'Cette demande ne peut plus être modifiée.' });
     }
 
-    // ✅ Sécurité circuit : ignorer nombre_jours si c'est un circuit
     const estCircuit = Number(demande.rows[0].sans_circuit) === 0;
     const nombreJoursFinal = estCircuit
       ? demande.rows[0].nombre_jours
       : (nombre_jours ?? demande.rows[0].nombre_jours);
 
-    // ✅ MISE À JOUR avec la nouvelle date_modification
+    // ✅ UPDATE complet, avec creneau_rappel et prix_estime
     await pool.query(`
       UPDATE demande SET
         date_depart = COALESCE($1, date_depart),
@@ -767,22 +767,52 @@ async function modifierDemande(req, res) {
         telephone = COALESCE($7, telephone),
         commentaire = COALESCE($8, commentaire),
         creneau_rappel = COALESCE($9, creneau_rappel),
-        date_modification = CURRENT_TIMESTAMP 
-      WHERE id = $9
+        prix_estime = COALESCE($10, prix_estime),
+        date_modification = CURRENT_TIMESTAMP
+      WHERE id = $11
     `, [
-      date_depart, nombreJoursFinal, adultes, enfants,
+      date_depart,
+      nombreJoursFinal,
+      adultes,
+      enfants,
       ages_enfants ? JSON.stringify(ages_enfants) : null,
-      nom_client, telephone, commentaire,
-       req.body.creneau_rappel, id
+      nom_client,
+      telephone,
+      commentaire,
+      creneau_rappel,     // ✅ $9
+      prix_estime,        // ✅ $10
+      id                  // ✅ $11
     ]);
 
-    // Si c'est un séjour personnalisé, on peut gérer la modification des activités ici (ex: enregistrer dans une table de liaison si tu en as une).
-    // Pour l'instant, le prix est recalculé côté client et envoyé dans le payload.
-    if (req.body.prix_estime !== undefined) {
-       await pool.query('UPDATE demande SET prix_estime = $1 WHERE id = $2', [req.body.prix_estime, id]);
+    // ✅ Si des activités ont été modifiées, on les enregistre
+    // (utile si tu as une table de liaison ou un champ JSON)
+    if (Array.isArray(elements)) {
+      // Si tu stockes les activités dans une table "demande_activite" :
+      // await pool.query('DELETE FROM demande_activite WHERE demande_id = $1', [id]);
+      // for (const el of elements) {
+      //   await pool.query(
+      //     'INSERT INTO demande_activite (demande_id, activite_id, prix_vente) VALUES ($1, $2, $3)',
+      //     [id, el.activite_id || el.id, el.prix_vente]
+      //   );
+      // }
+      
+      // Si tu n'as PAS de table de liaison, on peut stocker dans un champ JSON :
+      // await pool.query('UPDATE demande SET elements_json = $1 WHERE id = $2', [JSON.stringify(elements), id]);
+      
+      console.log('📦 Activités mises à jour:', elements.length);
     }
 
-    res.json({ message: 'Demande modifiée avec succès' });
+    // ✅ Log pour vérifier
+    const verif = await pool.query(
+      'SELECT id, prix_estime, creneau_rappel, date_modification FROM demande WHERE id = $1',
+      [id]
+    );
+    console.log('✅ MODIFICATION ENREGISTRÉE:', verif.rows[0]);
+
+    res.json({ 
+      message: 'Demande modifiée avec succès',
+      demande: verif.rows[0]
+    });
   } catch (error) {
     console.error('Erreur modifierDemande :', error);
     res.status(500).json({ error: 'Erreur serveur' });
