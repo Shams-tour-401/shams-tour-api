@@ -766,15 +766,17 @@ async function modifierDemande(req, res) {
         nom_client = COALESCE($6, nom_client),
         telephone = COALESCE($7, telephone),
         commentaire = COALESCE($8, commentaire),
-        date_modification = CURRENT_TIMESTAMP -- ✅ On enregistre la date de modif
+        creneau_rappel = COALESCE($9, creneau_rappel),
+        date_modification = CURRENT_TIMESTAMP 
       WHERE id = $9
     `, [
       date_depart, nombreJoursFinal, adultes, enfants,
       ages_enfants ? JSON.stringify(ages_enfants) : null,
-      nom_client, telephone, commentaire, id
+      nom_client, telephone, commentaire,
+       req.body.creneau_rappel, id
     ]);
 
-    // ✅ Si c'est un séjour personnalisé, on peut gérer la modification des activités ici (ex: enregistrer dans une table de liaison si tu en as une).
+    // Si c'est un séjour personnalisé, on peut gérer la modification des activités ici (ex: enregistrer dans une table de liaison si tu en as une).
     // Pour l'instant, le prix est recalculé côté client et envoyé dans le payload.
     if (req.body.prix_estime !== undefined) {
        await pool.query('UPDATE demande SET prix_estime = $1 WHERE id = $2', [req.body.prix_estime, id]);
