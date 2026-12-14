@@ -17,9 +17,28 @@ function genererJeton() {
   return crypto.randomBytes(32).toString('hex');
 }
 
-// ✅ Récupérer les activités d'une demande
+// ✅ Récupérer les activités d'une demande - AVEC LOGS DÉTAILLÉS
 async function getElementsDemande(demandeId) {
   try {
+    console.log(`\n🔍 getElementsDemande(${demandeId}) - DÉBUT`);
+    
+    // ✅ Étape 1 : Vérifier les lignes brutes dans demande_activite
+    const brutes = await pool.query(
+      'SELECT * FROM demande_activite WHERE demande_id = $1',
+      [demandeId]
+    );
+    console.log(`📦 Lignes brutes dans demande_activite: ${brutes.rows.length}`);
+    if (brutes.rows.length > 0) {
+      console.log('📦 Détail brut:', brutes.rows.map(r => ({
+        id: r.id,
+        demande_id: r.demande_id,
+        activite_id: r.activite_id,
+        prix_vente: r.prix_vente,
+        prix_enfant: r.prix_enfant,
+      })));
+    }
+
+    // ✅ Étape 2 : Requête avec LEFT JOIN pour récupérer les noms d'activité
     const result = await pool.query(`
       SELECT 
         da.id,
@@ -37,11 +56,24 @@ async function getElementsDemande(demandeId) {
       FROM demande_activite da
       LEFT JOIN activite a ON da.activite_id = a.id
       WHERE da.demande_id = $1
+      ORDER BY da.id
     `, [demandeId]);
-    console.log(`📦 getElementsDemande(${demandeId}):`, result.rows.length, 'activité(s)');
+    
+    console.log(`📦 getElementsDemande(${demandeId}): ${result.rows.length} activité(s) après JOIN`);
+    if (result.rows.length > 0) {
+      console.log('📦 Détail JOIN:', result.rows.map(r => ({
+        id: r.id,
+        activite_id: r.activite_id,
+        nom: r.nom,
+        prix_vente: r.prix_vente,
+      })));
+    } else {
+      console.log(`⚠️ AUCUNE activité pour demande ${demandeId} après JOIN`);
+    }
+    console.log(`🔍 getElementsDemande(${demandeId}) - FIN\n`);
     return result.rows;
   } catch (error) {
-    console.error('Erreur getElementsDemande:', error);
+    console.error('❌ Erreur getElementsDemande:', error);
     return [];
   }
 }
@@ -58,13 +90,9 @@ async function creerDemande(req, res) {
       cle_envoi, prix_estime, elements 
     } = req.body;
 
-    console.log('📥 ===== CRÉATION DEMANDE =====');
+    console.log('\n📥 ===== CRÉATION DEMANDE =====');
     console.log('📥 Body reçu:', {
-      destination_id,
-      sans_circuit,
-      adultes,
-      enfants,
-      prix_estime,
+      destination_id, sans_circuit, adultes, enfants, prix_estime,
       nb_elements: elements?.length || 0,
       elements_ids: elements?.map(e => e.activite_id || e.id),
     });
@@ -115,10 +143,8 @@ async function creerDemande(req, res) {
 
     const jeton = genererJeton();
 
-    // ✅ DÉBUT TRANSACTION
     await client.query('BEGIN');
 
-    // INSERT demande
     const result = await client.query(`
       INSERT INTO demande (
         reference, jeton_suivi, cle_envoi, statut,
@@ -145,19 +171,25 @@ async function creerDemande(req, res) {
     console.log('✅ Demande créée avec id:', demandeId);
 
     // ✅ INSÉRER LES ACTIVITÉS
+    console.log('📦 === DÉBUT INSERTION ACTIVITÉS ===');
     if (Array.isArray(elements) && elements.length > 0) {
-      console.log(`📦 Insertion de ${elements.length} activité(s)...`);
-      
       for (let i = 0; i < elements.length; i++) {
         const el = elements[i];
         const activiteId = el.activite_id || el.id;
         
-        console.log(`  📦 [${i + 1}/${elements.length}] activite_id=${activiteId}, prix_vente=${el.prix_vente}`);
+        console.log(`📦 [${i + 1}/${elements.length}] INSERT:`, {
+          demande_id: demandeId,
+          activite_id: activiteId,
+          prix_vente: el.prix_vente,
+          prix_enfant: el.prix_enfant,
+          prix_minimal: el.prix_minimal,
+        });
 
         try {
-          await client.query(`
+          const insertResult = await client.query(`
             INSERT INTO demande_activite (demande_id, activite_id, prix_vente, prix_enfant, prix_minimal)
             VALUES ($1, $2, $3, $4, $5)
+            RETURNING id
           `, [
             demandeId,
             activiteId,
@@ -165,12 +197,16 @@ async function creerDemande(req, res) {
             Number(el.prix_enfant) || 0,
             el.prix_minimal ? Number(el.prix_minimal) : null
           ]);
-          console.log(`  ✅ Activité ${activiteId} insérée`);
+          console.log(`  ✅ Activité ${activiteId} insérée (id=${insertResult.rows[0].id})`);
         } catch (err) {
-          console.error(`  ❌ Erreur INSERT activité ${activiteId}:`, err.message);
-          // ⚠️ ROLLBACK pour annuler la transaction en cours
+          console.error(`  ❌ ERREUR INSERT activité ${activiteId}:`, {
+            message: err.message,
+            code: err.code,
+            detail: err.detail,
+            constraint: err.constraint,
+          });
           await client.query('ROLLBACK');
-          return res.status(500).json({ 
+          return res.status(500).json({
             error: 'Erreur lors de l\'insertion des activités',
             detail: err.message,
             activite_id: activiteId
@@ -178,10 +214,10 @@ async function creerDemande(req, res) {
         }
       }
     } else {
-      console.log('⚠️ Aucune activité à insérer (elements vide)');
+      console.log('⚠️ AUCUNE ACTIVITÉ À INSÉRER');
     }
+    console.log('📦 === FIN INSERTION ACTIVITÉS ===');
 
-    // Événement initial
     await client.query(`
       INSERT INTO evenement (demande_id, type, detail)
       VALUES ($1, 'statut', 'Demande reçue')
@@ -194,7 +230,6 @@ async function creerDemande(req, res) {
     );
     console.log('✅ VÉRIFICATION FINALE: ', verif.rows[0].nb, 'activité(s) en base pour demande', demandeId);
 
-    // ✅ COMMIT si tout est OK
     await client.query('COMMIT');
 
     return res.status(201).json({
@@ -208,7 +243,7 @@ async function creerDemande(req, res) {
 
   } catch (error) {
     await client.query('ROLLBACK');
-    console.error('Erreur creerDemande :', error);
+    console.error('❌ Erreur creerDemande :', error);
     return res.status(500).json({
       error: 'Erreur lors de la création de la demande',
       detail: process.env.NODE_ENV === 'development' ? error.message : undefined
@@ -336,6 +371,8 @@ async function detecterDoublons(demande) {
 async function getDemandeById(req, res) {
   try {
     const { id } = req.params;
+    console.log(`\n📥 getDemandeById(${id}) - DÉBUT`);
+    
     const result = await pool.query(`
       SELECT d.*, dest.nom AS destination_nom, u.nom_complet AS conseiller_nom,
         CASE WHEN d.sans_circuit = 0 THEN 'circuit' ELSE 'activite' END AS type_demande
@@ -350,7 +387,14 @@ async function getDemandeById(req, res) {
     }
 
     const demande = result.rows[0];
+    console.log(`📦 Demande ${id} trouvée:`, {
+      id: demande.id,
+      sans_circuit: demande.sans_circuit,
+      prix_estime: demande.prix_estime,
+    });
+
     demande.elements = await getElementsDemande(demande.id);
+    console.log(`📤 getDemandeById(${id}): ${demande.elements.length} activité(s) ajoutée(s)`);
 
     const evenements = await pool.query(`
       SELECT e.*, u.nom_complet AS auteur_nom
@@ -383,6 +427,8 @@ async function getDemandeById(req, res) {
       WHERE demande_id = $1 ORDER BY numero_version DESC
     `, [demande.id]);
 
+    console.log(`📤 getDemandeById(${id}) - FIN\n`);
+    
     res.json({
       ...demande,
       evenements: evenements.rows,
@@ -396,7 +442,7 @@ async function getDemandeById(req, res) {
       }
     });
   } catch (error) {
-    console.error('Erreur getDemandeById :', error);
+    console.error('❌ Erreur getDemandeById :', error);
     res.status(500).json({ error: 'Erreur serveur' });
   }
 }
@@ -606,9 +652,11 @@ async function modifierDemande(req, res) {
       creneau_rappel, prix_estime, elements
     } = req.body;
 
-    console.log('📥 MODIFICATION DEMANDE', id, ':', {
+    console.log(`\n📥 modifierDemande(${id}) - DÉBUT`);
+    console.log('📥 Body:', {
       adultes, enfants, prix_estime,
-      nb_elements: elements?.length || 0
+      nb_elements: elements?.length || 0,
+      elements_ids: elements?.map(e => e.activite_id || e.id),
     });
 
     const demande = await client.query('SELECT * FROM demande WHERE id = $1', [id]);
@@ -648,18 +696,18 @@ async function modifierDemande(req, res) {
       creneau_rappel, prix_estime, id
     ]);
 
-    // ✅ METTRE À JOUR LES ACTIVITÉS
+    // ✅ Mettre à jour les activités
     if (Array.isArray(elements)) {
-      console.log('📦 Mise à jour activités:', elements.length);
+      console.log(`📦 Mise à jour activités: ${elements.length}`);
       await client.query('DELETE FROM demande_activite WHERE demande_id = $1', [id]);
       for (const el of elements) {
         const activiteId = el.activite_id || el.id;
+        console.log(`  📦 INSERT: activite_id=${activiteId}, prix_vente=${el.prix_vente}`);
         await client.query(`
           INSERT INTO demande_activite (demande_id, activite_id, prix_vente, prix_enfant, prix_minimal)
           VALUES ($1, $2, $3, $4, $5)
         `, [
-          id,
-          activiteId,
+          id, activiteId,
           Number(el.prix_vente) || 0,
           Number(el.prix_enfant) || 0,
           el.prix_minimal ? Number(el.prix_minimal) : null
@@ -668,21 +716,29 @@ async function modifierDemande(req, res) {
       }
     }
 
+    // Vérification
     const verif = await client.query(
+      'SELECT COUNT(*) AS nb FROM demande_activite WHERE demande_id = $1',
+      [id]
+    );
+    console.log(`✅ VÉRIFICATION: ${verif.rows[0].nb} activité(s) en base pour demande ${id}`);
+
+    const verif2 = await client.query(
       'SELECT id, prix_estime, creneau_rappel, date_modification FROM demande WHERE id = $1',
       [id]
     );
-    console.log('✅ MODIFICATION ENREGISTRÉE:', verif.rows[0]);
+    console.log('✅ MODIFICATION ENREGISTRÉE:', verif2.rows[0]);
 
     await client.query('COMMIT');
+    console.log(`📥 modifierDemande(${id}) - FIN\n`);
 
     res.json({
       message: 'Demande modifiée avec succès',
-      demande: verif.rows[0]
+      demande: verif2.rows[0]
     });
   } catch (error) {
     await client.query('ROLLBACK');
-    console.error('Erreur modifierDemande :', error);
+    console.error('❌ Erreur modifierDemande :', error);
     res.status(500).json({ error: 'Erreur serveur' });
   } finally {
     client.release();
@@ -718,6 +774,8 @@ async function supprimerDemande(req, res) {
 async function getMesDemandes(req, res) {
   try {
     const userId = req.utilisateur.id;
+    console.log(`\n📥 getMesDemandes(userId=${userId}) - DÉBUT`);
+    
     const result = await pool.query(`
       SELECT d.*, dest.nom AS destination_nom,
         CASE WHEN d.sans_circuit = 0 THEN 'circuit' ELSE 'activite' END AS type_demande
@@ -726,6 +784,8 @@ async function getMesDemandes(req, res) {
       WHERE d.utilisateur_id = $1
       ORDER BY d.date_creation DESC
     `, [userId]);
+
+    console.log(`📦 ${result.rows.length} demande(s) trouvée(s)`);
 
     const statutsTraduits = {
       'demande_recue': 'Demande reçue',
@@ -738,6 +798,7 @@ async function getMesDemandes(req, res) {
 
     const demandes = await Promise.all(result.rows.map(async (d) => {
       const elements = await getElementsDemande(d.id);
+      console.log(`  → Demande ${d.id}: ${elements.length} activité(s)`);
       return {
         ...d,
         elements,
@@ -746,9 +807,10 @@ async function getMesDemandes(req, res) {
       };
     }));
 
+    console.log(`📤 getMesDemandes - FIN\n`);
     res.json(demandes);
   } catch (error) {
-    console.error('Erreur getMesDemandes :', error);
+    console.error('❌ Erreur getMesDemandes :', error);
     res.status(500).json({ error: 'Erreur serveur' });
   }
 }
