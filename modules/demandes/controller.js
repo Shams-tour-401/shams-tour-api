@@ -735,7 +735,8 @@ async function modifierDemande(req, res) {
     const { id } = req.params;
     const {
       date_depart, nombre_jours, adultes, enfants,
-      ages_enfants, nom_client, telephone, commentaire
+      ages_enfants, nom_client, telephone, commentaire,
+      elements // ✅ On récupère la liste des activités (pour séjour perso)
     } = req.body;
 
     const demande = await pool.query('SELECT * FROM demande WHERE id = $1', [id]);
@@ -754,6 +755,7 @@ async function modifierDemande(req, res) {
       ? demande.rows[0].nombre_jours
       : (nombre_jours ?? demande.rows[0].nombre_jours);
 
+    // ✅ MISE À JOUR avec la nouvelle date_modification
     await pool.query(`
       UPDATE demande SET
         date_depart = COALESCE($1, date_depart),
@@ -763,13 +765,20 @@ async function modifierDemande(req, res) {
         ages_enfants = COALESCE($5, ages_enfants),
         nom_client = COALESCE($6, nom_client),
         telephone = COALESCE($7, telephone),
-        commentaire = COALESCE($8, commentaire)
+        commentaire = COALESCE($8, commentaire),
+        date_modification = CURRENT_TIMESTAMP -- ✅ On enregistre la date de modif
       WHERE id = $9
     `, [
       date_depart, nombreJoursFinal, adultes, enfants,
       ages_enfants ? JSON.stringify(ages_enfants) : null,
       nom_client, telephone, commentaire, id
     ]);
+
+    // ✅ Si c'est un séjour personnalisé, on peut gérer la modification des activités ici (ex: enregistrer dans une table de liaison si tu en as une).
+    // Pour l'instant, le prix est recalculé côté client et envoyé dans le payload.
+    if (req.body.prix_estime !== undefined) {
+       await pool.query('UPDATE demande SET prix_estime = $1 WHERE id = $2', [req.body.prix_estime, id]);
+    }
 
     res.json({ message: 'Demande modifiée avec succès' });
   } catch (error) {
