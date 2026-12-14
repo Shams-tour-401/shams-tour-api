@@ -651,10 +651,10 @@ async function supprimerDemande(req, res) {
 }
 
 // GET /api/demandes/mes-demandes
+// GET /api/demandes/mes-demandes
 async function getMesDemandes(req, res) {
   try {
     const userId = req.utilisateur.id;
-
     const result = await pool.query(`
       SELECT d.*, dest.nom AS destination_nom,
         CASE WHEN d.sans_circuit = 0 THEN 'circuit' ELSE 'activite' END AS type_demande
@@ -664,20 +664,11 @@ async function getMesDemandes(req, res) {
       ORDER BY d.date_creation DESC
     `, [userId]);
 
-    const statutsTraduits = {
-      'demande_recue': 'Demande reçue',
-      'a_contacter': 'Nous allons vous appeler',
-      'disponibilites_a_verifier': 'Vérification en cours',
-      'proposition_a_valider': 'Une proposition est à valider',
-      'confirmee': 'Voyage confirmé',
-      'annulee': 'Demande annulée'
-    };
-
     const demandes = await Promise.all(result.rows.map(async (d) => {
       const elements = await getElementsDemande(d.id);
       return {
         ...d,
-        elements,
+        elements, // ✅ Activités avec photos
         statut_libelle: statutsTraduits[d.statut] || d.statut,
         telephone: d.telephone ? d.telephone.substring(0, 4) + ' ••• ••• ' + d.telephone.slice(-3) : ''
       };
