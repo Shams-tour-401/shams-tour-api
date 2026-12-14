@@ -53,7 +53,7 @@ async function creerDemande(req, res) {
       adultes, enfants = 0, ages_enfants = [],
       profil, envies = [], rythme, budget, budget_type,
       nom_client, telephone, creneau_rappel, commentaire,
-      cle_envoi, prix_estime, elements // ✅ éléments (activités)
+      cle_envoi, prix_estime, elements 
     } = req.body;
 
     const userId = req.utilisateur ? req.utilisateur.id : null;
@@ -126,7 +126,7 @@ async function creerDemande(req, res) {
 
     const demandeId = result.rows[0].id;
 
-    // ✅ ENREGISTRER LES ACTIVITÉS
+    // ✅ ENREGISTRER LES ACTIVITÉS (une seule fois)
     if (Array.isArray(elements) && elements.length > 0) {
       for (const el of elements) {
         await pool.query(`
@@ -184,7 +184,6 @@ async function getDemandeByJeton(req, res) {
     const demande = result.rows[0];
     demande.telephone = masquerTelephone(demande.telephone);
 
-    // ✅ Charger les activités
     demande.elements = await getElementsDemande(demande.id);
 
     const propositions = await pool.query(`
@@ -301,7 +300,6 @@ async function getDemandeById(req, res) {
 
     const demande = result.rows[0];
 
-    // ✅ Charger les activités
     demande.elements = await getElementsDemande(demande.id);
 
     const evenements = await pool.query(`
@@ -527,7 +525,6 @@ async function getDemandeByReference(req, res) {
     const demande = result.rows[0];
     demande.telephone = demande.telephone.substring(0, 4) + ' ••• ••• ' + demande.telephone.slice(-3);
 
-    // ✅ Charger les activités
     demande.elements = await getElementsDemande(demande.id);
 
     const statutsTraduits = {
@@ -595,12 +592,9 @@ async function modifierDemande(req, res) {
       creneau_rappel, prix_estime, id
     ]);
 
-    // ✅ METTRE À JOUR LES ACTIVITÉS
+    // ✅ METTRE À JOUR LES ACTIVITÉS (une seule fois)
     if (Array.isArray(elements)) {
-      // Supprimer les anciennes activités
       await pool.query('DELETE FROM demande_activite WHERE demande_id = $1', [id]);
-
-      // Insérer les nouvelles
       for (const el of elements) {
         await pool.query(`
           INSERT INTO demande_activite (demande_id, activite_id, prix_vente, prix_enfant, prix_minimal)
@@ -679,7 +673,6 @@ async function getMesDemandes(req, res) {
       'annulee': 'Demande annulée'
     };
 
-    // ✅ Charger les activités pour chaque demande
     const demandes = await Promise.all(result.rows.map(async (d) => {
       const elements = await getElementsDemande(d.id);
       return {
