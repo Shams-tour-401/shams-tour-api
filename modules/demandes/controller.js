@@ -17,28 +17,17 @@ function genererJeton() {
   return crypto.randomBytes(32).toString('hex');
 }
 
-// ✅ Récupérer les activités d'une demande - AVEC LOGS DÉTAILLÉS
+// ✅ Récupérer les activités d'une demande AVEC les photos
 async function getElementsDemande(demandeId) {
   try {
     console.log(`\n🔍 getElementsDemande(${demandeId}) - DÉBUT`);
     
-    // ✅ Étape 1 : Vérifier les lignes brutes dans demande_activite
     const brutes = await pool.query(
       'SELECT * FROM demande_activite WHERE demande_id = $1',
       [demandeId]
     );
     console.log(`📦 Lignes brutes dans demande_activite: ${brutes.rows.length}`);
-    if (brutes.rows.length > 0) {
-      console.log('📦 Détail brut:', brutes.rows.map(r => ({
-        id: r.id,
-        demande_id: r.demande_id,
-        activite_id: r.activite_id,
-        prix_vente: r.prix_vente,
-        prix_enfant: r.prix_enfant,
-      })));
-    }
 
-    // ✅ Étape 2 : Requête avec LEFT JOIN pour récupérer les noms d'activité
     const result = await pool.query(`
       SELECT 
         da.id,
@@ -51,8 +40,20 @@ async function getElementsDemande(demandeId) {
         COALESCE(a.nom, 'Activité supprimée') AS nom,
         a.description,
         a.duree_min,
-        a.photos_urls,
-        a.lieu_id
+        a.lieu_id,
+        a.categorie,
+        a.inclus,
+        a.non_inclus,
+        a.effectif_min,
+        a.effectif_max,
+        a.age_min,
+        a.age_max,
+        COALESCE(
+          (SELECT ARRAY_AGG(p.fichier ORDER BY p.id)
+           FROM photo p
+           WHERE p.activite_id = a.id),
+          ARRAY[]::TEXT[]
+        ) AS photos_urls
       FROM demande_activite da
       LEFT JOIN activite a ON da.activite_id = a.id
       WHERE da.demande_id = $1
@@ -61,14 +62,13 @@ async function getElementsDemande(demandeId) {
     
     console.log(`📦 getElementsDemande(${demandeId}): ${result.rows.length} activité(s) après JOIN`);
     if (result.rows.length > 0) {
-      console.log('📦 Détail JOIN:', result.rows.map(r => ({
+      console.log('📦 Détail:', result.rows.map(r => ({
         id: r.id,
         activite_id: r.activite_id,
         nom: r.nom,
         prix_vente: r.prix_vente,
+        nb_photos: r.photos_urls?.length || 0,
       })));
-    } else {
-      console.log(`⚠️ AUCUNE activité pour demande ${demandeId} après JOIN`);
     }
     console.log(`🔍 getElementsDemande(${demandeId}) - FIN\n`);
     return result.rows;
@@ -109,7 +109,6 @@ async function creerDemande(req, res) {
       return res.status(401).json({ error: 'Utilisateur non authentifié' });
     }
 
-    // Vérifier si déjà envoyée
     const existante = await client.query(
       'SELECT * FROM demande WHERE cle_envoi = $1',
       [cle_envoi]
@@ -125,7 +124,6 @@ async function creerDemande(req, res) {
       });
     }
 
-    // Générer référence unique
     let reference;
     let referenceUnique = false;
     let tentatives = 0;
@@ -170,7 +168,6 @@ async function creerDemande(req, res) {
     const demandeId = result.rows[0].id;
     console.log('✅ Demande créée avec id:', demandeId);
 
-    // ✅ INSÉRER LES ACTIVITÉS
     console.log('📦 === DÉBUT INSERTION ACTIVITÉS ===');
     if (Array.isArray(elements) && elements.length > 0) {
       for (let i = 0; i < elements.length; i++) {
@@ -223,7 +220,6 @@ async function creerDemande(req, res) {
       VALUES ($1, 'statut', 'Demande reçue')
     `, [demandeId]);
 
-    // ✅ VÉRIFICATION POST-INSERTION
     const verif = await client.query(
       'SELECT COUNT(*) AS nb FROM demande_activite WHERE demande_id = $1',
       [demandeId]
@@ -696,7 +692,6 @@ async function modifierDemande(req, res) {
       creneau_rappel, prix_estime, id
     ]);
 
-    // ✅ Mettre à jour les activités
     if (Array.isArray(elements)) {
       console.log(`📦 Mise à jour activités: ${elements.length}`);
       await client.query('DELETE FROM demande_activite WHERE demande_id = $1', [id]);
@@ -716,7 +711,6 @@ async function modifierDemande(req, res) {
       }
     }
 
-    // Vérification
     const verif = await client.query(
       'SELECT COUNT(*) AS nb FROM demande_activite WHERE demande_id = $1',
       [id]
