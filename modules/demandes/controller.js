@@ -28,8 +28,8 @@ async function getElementsDemande(demandeId) {
         da.prix_vente,
         da.prix_enfant,
         da.prix_minimal,
-        a.nom AS activite_nom,
-        a.nom,
+        COALESCE(a.nom, 'Activité supprimée') AS activite_nom,
+        COALESCE(a.nom, 'Activité supprimée') AS nom,
         a.description,
         a.duree_min,
         a.photos_urls,
@@ -38,6 +38,7 @@ async function getElementsDemande(demandeId) {
       LEFT JOIN activite a ON da.activite_id = a.id
       WHERE da.demande_id = $1
     `, [demandeId]);
+    console.log(`📦 getElementsDemande(${demandeId}):`, result.rows.length, 'activité(s)');
     return result.rows;
   } catch (error) {
     console.error('Erreur getElementsDemande:', error);
@@ -55,6 +56,24 @@ async function creerDemande(req, res) {
       nom_client, telephone, creneau_rappel, commentaire,
       cle_envoi, prix_estime, elements 
     } = req.body;
+
+    // ✅ LOG DÉTAILLÉ POUR DIAGNOSTIQUER
+    console.log('📥 ===== CRÉATION DEMANDE =====');
+    console.log('📥 Body reçu:', {
+      destination_id,
+      sans_circuit,
+      adultes,
+      enfants,
+      prix_estime,
+      nb_elements: elements?.length || 0,
+      elements_premier: elements?.[0] ? {
+        id: elements[0].id,
+        activite_id: elements[0].activite_id,
+        nom: elements[0].nom,
+        prix_vente: elements[0].prix_vente,
+        prix_enfant: elements[0].prix_enfant,
+      } : null,
+    });
 
     const userId = req.utilisateur ? req.utilisateur.id : null;
     const sansCircuitNormalise = Number(sans_circuit) === 1 ? 1 : 0;
@@ -75,6 +94,7 @@ async function creerDemande(req, res) {
     );
 
     if (existante.rows.length > 0) {
+      console.log('♻️ Demande déjà existante, id:', existante.rows[0].id);
       return res.json({
         message: 'Demande déjà enregistrée',
         reference: existante.rows[0].reference,
@@ -125,22 +145,49 @@ async function creerDemande(req, res) {
     ]);
 
     const demandeId = result.rows[0].id;
+    console.log('✅ Demande créée avec id:', demandeId);
 
-    // ✅ ENREGISTRER LES ACTIVITÉS (une seule fois)
+    // ✅ INSÉRER LES ACTIVITÉS
+    console.log('📦 INSERTION DES ACTIVITÉS...');
+    console.log('📦 elements est un tableau ?', Array.isArray(elements));
+    console.log('📦 elements.length:', elements?.length);
+
     if (Array.isArray(elements) && elements.length > 0) {
-      for (const el of elements) {
-        await pool.query(`
-          INSERT INTO demande_activite (demande_id, activite_id, prix_vente, prix_enfant, prix_minimal)
-          VALUES ($1, $2, $3, $4, $5)
-        `, [
-          demandeId,
-          el.activite_id || el.id,
-          el.prix_vente || 0,
-          el.prix_enfant || 0,
-          el.prix_minimal || null
-        ]);
+      for (let i = 0; i < elements.length; i++) {
+        const el = elements[i];
+        const activiteId = el.activite_id || el.id;
+        const prixVente = Number(el.prix_vente) || 0;
+        const prixEnfant = Number(el.prix_enfant) || 0;
+        const prixMinimal = el.prix_minimal ? Number(el.prix_minimal) : null;
+
+        console.log(`📦 [${i + 1}/${elements.length}] INSERTION:`, {
+          demande_id: demandeId,
+          activite_id: activiteId,
+          prix_vente: prixVente,
+          prix_enfant: prixEnfant,
+          prix_minimal: prixMinimal,
+        });
+
+        try {
+          await pool.query(`
+            INSERT INTO demande_activite (demande_id, activite_id, prix_vente, prix_enfant, prix_minimal)
+            VALUES ($1, $2, $3, $4, $5)
+          `, [demandeId, activiteId, prixVente, prixEnfant, prixMinimal]);
+          console.log(`✅ Activité ${activiteId} insérée`);
+        } catch (err) {
+          console.error(`❌ Erreur INSERT activité ${activiteId}:`, err.message);
+        }
       }
+    } else {
+      console.log('⚠️ AUCUNE ACTIVITÉ À INSÉRER (elements vide ou non-tableau)');
     }
+
+    // ✅ VÉRIFICATION POST-INSERTION
+    const verif = await pool.query(
+      'SELECT COUNT(*) AS nb FROM demande_activite WHERE demande_id = $1',
+      [demandeId]
+    );
+    console.log('✅ VÉRIFICATION: ', verif.rows[0].nb, 'activité(s) en base pour demande', demandeId);
 
     // Événement initial
     await pool.query(`
@@ -153,6 +200,7 @@ async function creerDemande(req, res) {
       id: demandeId,
       reference,
       jeton_suivi: jeton,
+      nb_activites: verif.rows[0].nb,
       mention: "Votre demande n'est pas une réservation confirmée. Notre équipe vous contactera pour vérifier les disponibilités et confirmer votre voyage."
     });
 
@@ -556,6 +604,11 @@ async function modifierDemande(req, res) {
       creneau_rappel, prix_estime, elements
     } = req.body;
 
+    console.log('📥 MODIFICATION DEMANDE', id, ':', {
+      adultes, enfants, prix_estime,
+      nb_elements: elements?.length || 0
+    });
+
     const demande = await pool.query('SELECT * FROM demande WHERE id = $1', [id]);
     if (demande.rows.length === 0) {
       return res.status(404).json({ error: 'Demande non trouvée' });
@@ -592,20 +645,23 @@ async function modifierDemande(req, res) {
       creneau_rappel, prix_estime, id
     ]);
 
-    // ✅ METTRE À JOUR LES ACTIVITÉS (une seule fois)
+    // ✅ METTRE À JOUR LES ACTIVITÉS
     if (Array.isArray(elements)) {
+      console.log('📦 Mise à jour activités:', elements.length);
       await pool.query('DELETE FROM demande_activite WHERE demande_id = $1', [id]);
       for (const el of elements) {
+        const activiteId = el.activite_id || el.id;
         await pool.query(`
           INSERT INTO demande_activite (demande_id, activite_id, prix_vente, prix_enfant, prix_minimal)
           VALUES ($1, $2, $3, $4, $5)
         `, [
           id,
-          el.activite_id || el.id,
-          el.prix_vente || 0,
-          el.prix_enfant || 0,
-          el.prix_minimal || null
+          activiteId,
+          Number(el.prix_vente) || 0,
+          Number(el.prix_enfant) || 0,
+          el.prix_minimal ? Number(el.prix_minimal) : null
         ]);
+        console.log(`  ✅ Activité ${activiteId} mise à jour`);
       }
     }
 
@@ -663,7 +719,6 @@ async function getMesDemandes(req, res) {
       ORDER BY d.date_creation DESC
     `, [userId]);
 
-    // ✅ DÉFINIR statutsTraduits AVANT de l'utiliser
     const statutsTraduits = {
       'demande_recue': 'Demande reçue',
       'a_contacter': 'Nous allons vous appeler',
@@ -677,7 +732,7 @@ async function getMesDemandes(req, res) {
       const elements = await getElementsDemande(d.id);
       return {
         ...d,
-        elements, // ✅ Activités avec photos
+        elements,
         statut_libelle: statutsTraduits[d.statut] || d.statut,
         telephone: d.telephone ? d.telephone.substring(0, 4) + ' ••• ••• ' + d.telephone.slice(-3) : ''
       };
