@@ -651,7 +651,6 @@ async function supprimerDemande(req, res) {
 }
 
 // GET /api/demandes/mes-demandes
-// GET /api/demandes/mes-demandes
 async function getMesDemandes(req, res) {
   try {
     const userId = req.utilisateur.id;
@@ -663,6 +662,16 @@ async function getMesDemandes(req, res) {
       WHERE d.utilisateur_id = $1
       ORDER BY d.date_creation DESC
     `, [userId]);
+
+    // ✅ DÉFINIR statutsTraduits AVANT de l'utiliser
+    const statutsTraduits = {
+      'demande_recue': 'Demande reçue',
+      'a_contacter': 'Nous allons vous appeler',
+      'disponibilites_a_verifier': 'Vérification en cours',
+      'proposition_a_valider': 'Une proposition est à valider',
+      'confirmee': 'Voyage confirmé',
+      'annulee': 'Demande annulée'
+    };
 
     const demandes = await Promise.all(result.rows.map(async (d) => {
       const elements = await getElementsDemande(d.id);
