@@ -13,18 +13,31 @@ const transporter = nodemailer.createTransport({
   }
 });
 
+// ✅ Fonction utilitaire de normalisation du sexe
+function normaliserSexe(sexe) {
+  if (!sexe) return null;
+  const s = String(sexe).toLowerCase().trim();
+
+  if (s === 'm' || s === 'homme' || s === 'h' || s === 'male' || s === 'man') {
+    return 'M';
+  }
+  if (s === 'f' || s === 'femme' || s === 'female' || s === 'woman' || s === 'madame' || s === 'mme') {
+    return 'F';
+  }
+  return 'autre';
+}
+
 // 1. CONNEXION
 async function login(req, res) {
   try {
     const { identifiant, mot_de_passe } = req.body;
     if (!identifiant || !mot_de_passe) return res.status(400).json({ error: 'Champs requis' });
 
-    // ✅ PostgreSQL : $1 et $2 au lieu de ?, et on utilise result.rows
     const result = await pool.query(
-      "SELECT * FROM utilisateur WHERE (email = $1 OR identifiant = $2) AND statut = 'actif'", 
+      "SELECT * FROM utilisateur WHERE (email = $1 OR identifiant = $2) AND statut = 'actif'",
       [identifiant, identifiant]
     );
-    
+
     if (result.rows.length === 0) return res.status(401).json({ error: 'Identifiants incorrects' });
 
     const utilisateur = result.rows[0];
@@ -39,18 +52,17 @@ async function login(req, res) {
       { expiresIn: '24h' }
     );
 
-    res.json({ 
-      message: 'Connexion réussie', 
-      token, 
-      utilisateur: { 
-        id: utilisateur.id, 
-        nom: utilisateur.nom, 
-        prenom: utilisateur.prenom, 
-        email: utilisateur.email, 
-        sexe: utilisateur.sexe, 
-        sexe: normaliserSexe(utilisateur.sexe), 
-        role: utilisateur.role 
-      } 
+    res.json({
+      message: 'Connexion réussie',
+      token,
+      utilisateur: {
+        id: utilisateur.id,
+        nom: utilisateur.nom,
+        prenom: utilisateur.prenom,
+        email: utilisateur.email,
+        sexe: normaliserSexe(utilisateur.sexe), // ✅ Normalisé
+        role: utilisateur.role
+      }
     });
   } catch (error) {
     console.error('❌ ERREUR LOGIN :', error);
@@ -62,20 +74,29 @@ async function login(req, res) {
 async function register(req, res) {
   try {
     const { nom, prenom, email, mot_de_passe, sexe } = req.body;
+
+    // ✅ prénom facultatif : on ne le met PAS dans la vérification
     if (!nom || !email || !mot_de_passe || !sexe) {
-      return res.status(400).json({ error: 'Tous les champs sont obligatoires' });
+      return res.status(400).json({ error: 'Nom, email, mot de passe et sexe sont obligatoires' });
     }
 
-        //  VALIDATION FORCE DU MOT DE PASSE
+    // ✅ VALIDATION FORCE DU MOT DE PASSE
     const regex = /^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)(?=.*[^A-Za-z0-9]).{8,}$/;
     if (!regex.test(mot_de_passe)) {
-      return res.status(400).json({ 
-        error: 'Le mot de passe doit contenir : 8 caractères minimum, 1 majuscule, 1 minuscule, 1 chiffre, 1 caractère spécial' 
+      return res.status(400).json({
+        error: 'Le mot de passe doit contenir : 8 caractères minimum, 1 majuscule, 1 minuscule, 1 chiffre, 1 caractère spécial'
       });
     }
-    //  NORMALISER le sexe (Homme → M, Femme → F, autre → autre)
+
+    // ✅ NORMALISER le sexe
     const sexeNormalise = normaliserSexe(sexe);
-    console.log('📝 Inscription:', { nom, prenom, email, sexe_brut: sexe, sexe_normalise: sexeNormalise });
+    console.log('📝 Inscription:', {
+      nom,
+      prenom: prenom || '(non renseigné)',
+      email,
+      sexe_brut: sexe,
+      sexe_normalise: sexeNormalise,
+    });
 
     const existant = await pool.query('SELECT id FROM utilisateur WHERE email = $1', [email]);
     if (existant.rows.length > 0) {
@@ -84,12 +105,24 @@ async function register(req, res) {
 
     const hash = await bcrypt.hash(mot_de_passe, 10);
     const identifiant = email.split('@')[0] + Math.floor(Math.random() * 1000);
-    const nomComplet = prenom ? `${prenom} ${nom}` : nom;
+
+    // ✅ nomComplet sans espace au début si prenom est vide
+    const prenomTrim = prenom ? String(prenom).trim() : '';
+    const nomTrim = String(nom).trim();
+    const nomComplet = prenomTrim ? `${prenomTrim} ${nomTrim}` : nomTrim;
 
     await pool.query(`
       INSERT INTO utilisateur (identifiant, prenom, nom, nom_complet, email, sexe, mot_de_passe_hash, role, statut)
       VALUES ($1, $2, $3, $4, $5, $6, $7, 'client', 'actif')
-    `, [identifiant, prenom || null, nom, nomComplet, email, sexeNormalise, hash]);
+    `, [
+      identifiant,
+      prenomTrim || null,     // ✅ null si vide
+      nomTrim,
+      nomComplet,
+      email.trim().toLowerCase(),
+      sexeNormalise,
+      hash
+    ]);
 
     res.status(201).json({ message: 'Compte créé avec succès' });
   } catch (error) {
@@ -108,7 +141,10 @@ async function forgotPassword(req, res) {
     const pin = Math.floor(100000 + Math.random() * 900000).toString();
     const expiration = new Date(Date.now() + 15 * 60000);
 
-    await pool.query(`INSERT INTO reinitialisation_pin (email, code_pin, expiration) VALUES ($1, $2, $3)`, [email, pin, expiration]);
+    await pool.query(
+      `INSERT INTO reinitialisation_pin (email, code_pin, expiration) VALUES ($1, $2, $3)`,
+      [email, pin, expiration]
+    );
 
     const mailOptions = {
       from: `"Shams Tour" <${process.env.EMAIL_USER}>`,
@@ -128,7 +164,7 @@ async function forgotPassword(req, res) {
     res.json({ message: 'Code envoyé par email.' });
   } catch (error) {
     console.error('❌ ERREUR FORGOT PASSWORD :', error);
-    res.status(500).json({ error: 'Erreur lors de l\'envoi de l\'email.', details: error.message });
+    res.status(500).json({ error: "Erreur lors de l'envoi de l'email.", details: error.message });
   }
 }
 
@@ -137,8 +173,16 @@ async function resetPassword(req, res) {
   try {
     const { email, code_pin, nouveau_mot_de_passe } = req.body;
 
+    // ✅ VALIDATION FORCE DU MOT DE PASSE
+    const regex = /^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)(?=.*[^A-Za-z0-9]).{8,}$/;
+    if (!regex.test(nouveau_mot_de_passe)) {
+      return res.status(400).json({
+        error: 'Le mot de passe doit contenir : 8 caractères minimum, 1 majuscule, 1 minuscule, 1 chiffre, 1 caractère spécial'
+      });
+    }
+
     const pins = await pool.query(`
-      SELECT * FROM reinitialisation_pin 
+      SELECT * FROM reinitialisation_pin
       WHERE email = $1 AND code_pin = $2 AND expiration > NOW() AND utilise = 0
       ORDER BY id DESC LIMIT 1
     `, [email, code_pin]);
@@ -156,6 +200,7 @@ async function resetPassword(req, res) {
   }
 }
 
+// GET /api/auth/me
 async function getMe(req, res) {
   try {
     const result = await pool.query(
@@ -178,11 +223,16 @@ async function updateProfil(req, res) {
 
     const sexeNormalise = normaliserSexe(sexe);
 
+    // ✅ nomComplet sans espace au début si prenom est vide
+    const prenomTrim = prenom ? String(prenom).trim() : '';
+    const nomTrim = String(nom || '').trim();
+    const nomComplet = prenomTrim ? `${prenomTrim} ${nomTrim}` : nomTrim;
+
     await pool.query(`
-      UPDATE utilisateur 
-      SET nom = $1, prenom = $2, email = $3, sexe = $4
-      WHERE id = $5
-    `, [nom, prenom, email, sexeNormalise, userId]);
+      UPDATE utilisateur
+      SET nom = $1, prenom = $2, nom_complet = $3, email = $4, sexe = $5
+      WHERE id = $6
+    `, [nomTrim, prenomTrim || null, nomComplet, email, sexeNormalise, userId]);
 
     res.json({ message: 'Profil mis à jour avec succès' });
   } catch (error) {
@@ -200,9 +250,17 @@ async function changePassword(req, res) {
     const { ancien_mot_de_passe, nouveau_mot_de_passe } = req.body;
     const userId = req.utilisateur.id;
 
+    // ✅ VALIDATION FORCE DU MOT DE PASSE
+    const regex = /^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)(?=.*[^A-Za-z0-9]).{8,}$/;
+    if (!regex.test(nouveau_mot_de_passe)) {
+      return res.status(400).json({
+        error: 'Le mot de passe doit contenir : 8 caractères minimum, 1 majuscule, 1 minuscule, 1 chiffre, 1 caractère spécial'
+      });
+    }
+
     const result = await pool.query('SELECT mot_de_passe_hash FROM utilisateur WHERE id = $1', [userId]);
     if (result.rows.length === 0) return res.status(404).json({ error: 'Utilisateur non trouvé' });
-    
+
     const valide = await bcrypt.compare(ancien_mot_de_passe, result.rows[0].mot_de_passe_hash);
     if (!valide) {
       return res.status(400).json({ error: 'L\'ancien mot de passe est incorrect' });
@@ -218,25 +276,12 @@ async function changePassword(req, res) {
   }
 }
 
-//  Fonction utilitaire de normalisation du sexe
-function normaliserSexe(sexe) {
-  if (!sexe) return null;
-  const s = String(sexe).toLowerCase().trim();
-
-  if (s === 'm' || s === 'homme' || s === 'h' || s === 'male' || s === 'man') {
-    return 'M';
-  }
-  if (s === 'f' || s === 'femme' || s === 'female' || s === 'woman' || s === 'madame' || s === 'mme') {
-    return 'F';
-  }
-  return 'autre';
-}
-
-module.exports = { 
-  login, 
-  register, 
-  forgotPassword, 
+module.exports = {
+  login,
+  register,
+  forgotPassword,
   resetPassword,
   updateProfil,
   changePassword,
-  getMe 
+  getMe
+};
