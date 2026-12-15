@@ -98,4 +98,46 @@ function templateDemande({ nom, prenom, reference, destination, dateDepart, prix
   };
 }
 
-module.exports = { templateBienvenue, templateDemande };
+/**
+ * Template : Code PIN de réinitialisation de mot de passe
+ */
+function templateCodePin({ nom, prenom, codePin }) {
+  const nomComplet = prenom ? `${prenom} ${nom}` : nom;
+  
+  return {
+    subject: 'Code de réinitialisation - Shams Tour',
+    html: `
+      <div style="font-family: Arial, sans-serif; max-width: 600px; margin: auto; padding: 20px;">
+        <div style="text-align: center; margin-bottom: 24px;">
+          <h1 style="color: #C0392B; margin: 0;">Shams Tour</h1>
+        </div>
+        <h2 style="color: #2C3E50;">Bonjour ${nomComplet},</h2>
+        <p style="color: #555; line-height: 1.6;">
+          Vous avez demandé à réinitialiser votre mot de passe. Voici votre code de vérification :
+        </p>
+        <div style="background: #F8F9FA; border-radius: 16px; padding: 30px; margin: 24px 0; text-align: center;">
+          <p style="color: #666; margin: 0 0 12px; font-size: 14px;">Votre code de vérification</p>
+          <div style="font-size: 48px; font-weight: 900; letter-spacing: 12px; color: #C0392B; font-family: 'Courier New', monospace;">
+            ${codePin}
+          </div>
+          <p style="color: #999; margin: 12px 0 0; font-size: 12px;">Valable 15 minutes</p>
+        </div>
+        <p style="color: #555; line-height: 1.6;">
+          Saisissez ce code dans l'application pour choisir un nouveau mot de passe.
+        </p>
+        <div style="background: #FFF3E0; border-left: 4px solid #E67E22; padding: 12px 16px; margin: 20px 0; border-radius: 8px;">
+          <p style="color: #E67E22; margin: 0; font-size: 13px;">
+            ⚠️ Si vous n'êtes pas à l'origine de cette demande, ignorez cet email. 
+            Votre mot de passe restera inchangé.
+          </p>
+        </div>
+        <p style="color: #999; font-size: 12px; text-align: center; margin-top: 30px;">
+          Cet email a été envoyé automatiquement. Merci de ne pas y répondre.
+        </p>
+      </div>
+    `,
+  };
+}
+
+module.exports = { templateBienvenue, templateDemande, templateCodePin };
+
