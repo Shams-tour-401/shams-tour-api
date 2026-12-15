@@ -48,6 +48,7 @@ async function login(req, res) {
         prenom: utilisateur.prenom, 
         email: utilisateur.email, 
         sexe: utilisateur.sexe, 
+        sexe: normaliserSexe(utilisateur.sexe), 
         role: utilisateur.role 
       } 
     });
@@ -61,10 +62,18 @@ async function login(req, res) {
 async function register(req, res) {
   try {
     const { nom, prenom, email, mot_de_passe, sexe } = req.body;
-    if (!nom || !prenom || !email || !mot_de_passe || !sexe) return res.status(400).json({ error: 'Tous les champs sont obligatoires' });
+    if (!nom || !prenom || !email || !mot_de_passe || !sexe) {
+      return res.status(400).json({ error: 'Tous les champs sont obligatoires' });
+    }
+
+    // ✅ NORMALISER le sexe (Homme → M, Femme → F, autre → autre)
+    const sexeNormalise = normaliserSexe(sexe);
+    console.log('📝 Inscription:', { nom, prenom, email, sexe_brut: sexe, sexe_normalise: sexeNormalise });
 
     const existant = await pool.query('SELECT id FROM utilisateur WHERE email = $1', [email]);
-    if (existant.rows.length > 0) return res.status(400).json({ error: 'Cet email est déjà utilisé' });
+    if (existant.rows.length > 0) {
+      return res.status(400).json({ error: 'Cet email est déjà utilisé' });
+    }
 
     const hash = await bcrypt.hash(mot_de_passe, 10);
     const identifiant = email.split('@')[0] + Math.floor(Math.random() * 1000);
@@ -73,7 +82,7 @@ async function register(req, res) {
     await pool.query(`
       INSERT INTO utilisateur (identifiant, prenom, nom, nom_complet, email, sexe, mot_de_passe_hash, role, statut)
       VALUES ($1, $2, $3, $4, $5, $6, $7, 'client', 'actif')
-    `, [identifiant, prenom, nom, nomComplet, email, sexe, hash]);
+    `, [identifiant, prenom, nom, nomComplet, email, sexeNormalise, hash]);
 
     res.status(201).json({ message: 'Compte créé avec succès' });
   } catch (error) {
@@ -160,16 +169,17 @@ async function updateProfil(req, res) {
     const { nom, prenom, email, sexe } = req.body;
     const userId = req.utilisateur.id;
 
+    const sexeNormalise = normaliserSexe(sexe);
+
     await pool.query(`
       UPDATE utilisateur 
       SET nom = $1, prenom = $2, email = $3, sexe = $4
       WHERE id = $5
-    `, [nom, prenom, email, sexe, userId]);
+    `, [nom, prenom, email, sexeNormalise, userId]);
 
     res.json({ message: 'Profil mis à jour avec succès' });
   } catch (error) {
     console.error('❌ ERREUR UPDATE PROFIL :', error);
-    // ✅ PostgreSQL : code d'erreur pour violation de contrainte unique
     if (error.code === '23505') {
       return res.status(400).json({ error: 'Cet email est déjà utilisé par un autre compte' });
     }
@@ -199,6 +209,20 @@ async function changePassword(req, res) {
     console.error('❌ ERREUR CHANGE PASSWORD :', error);
     res.status(500).json({ error: 'Erreur serveur', details: error.message });
   }
+}
+
+//  Fonction utilitaire de normalisation du sexe
+function normaliserSexe(sexe) {
+  if (!sexe) return null;
+  const s = String(sexe).toLowerCase().trim();
+
+  if (s === 'm' || s === 'homme' || s === 'h' || s === 'male' || s === 'man') {
+    return 'M';
+  }
+  if (s === 'f' || s === 'femme' || s === 'female' || s === 'woman' || s === 'madame' || s === 'mme') {
+    return 'F';
+  }
+  return 'autre';
 }
 
 module.exports = { 
