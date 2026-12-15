@@ -4,7 +4,7 @@ const jwt = require('jsonwebtoken');
 const nodemailer = require('nodemailer');
 const { pool } = require('../../config/db');
 const { envoyerEmail } = require('../../utils/email');
-const { templateBienvenue } = require('../../utils/emailTemplates');
+const { templateBienvenue, templateDemande, templateCodePin } = require('../../utils/emailTemplates');
 
 // Configuration de l'envoi de mail
 const transporter = nodemailer.createTransport({
@@ -150,36 +150,57 @@ async function register(req, res) {
 async function forgotPassword(req, res) {
   try {
     const { email } = req.body;
-    const users = await pool.query('SELECT id FROM utilisateur WHERE email = $1', [email]);
-    if (users.rows.length === 0) return res.status(404).json({ error: 'Aucun compte associé à cet email' });
+    if (!email) {
+      return res.status(400).json({ error: 'Email requis' });
+    }
 
+    const users = await pool.query(
+      'SELECT id, nom, prenom FROM utilisateur WHERE email = $1',
+      [email.toLowerCase().trim()]
+    );
+    if (users.rows.length === 0) {
+      return res.status(404).json({ error: 'Aucun compte associé à cet email' });
+    }
+
+    // ✅ Générer un code PIN à 6 chiffres
     const pin = Math.floor(100000 + Math.random() * 900000).toString();
-    const expiration = new Date(Date.now() + 15 * 60000);
+    const expiration = new Date(Date.now() + 15 * 60000); // 15 minutes
 
+    // ✅ Supprimer les anciens codes non utilisés pour cet email
+    await pool.query(
+      'DELETE FROM reinitialisation_pin WHERE email = $1 AND utilise = 0',
+      [email]
+    );
+
+    // ✅ Insérer le nouveau code
     await pool.query(
       `INSERT INTO reinitialisation_pin (email, code_pin, expiration) VALUES ($1, $2, $3)`,
       [email, pin, expiration]
     );
 
-    const mailOptions = {
-      from: `"Shams Tour" <${process.env.EMAIL_USER}>`,
-      to: email,
-      subject: 'Code de réinitialisation - Shams Tour',
-      html: `
-        <div style="font-family: Arial, sans-serif; max-width: 500px; margin: auto; padding: 20px; border: 1px solid #ddd; border-radius: 8px;">
-          <h2 style="color: #C0392B; text-align: center;">Shams Tour</h2>
-          <p>Voici votre code pour réinitialiser votre mot de passe :</p>
-          <h1 style="text-align: center; letter-spacing: 5px; color: #2C3E50;">${pin}</h1>
-          <p style="text-align: center; font-size: 12px; color: #7f8c8d;">Valable 15 minutes.</p>
-        </div>
-      `
-    };
+    // ✅ Envoyer l'email avec le code (via Brevo)
+    try {
+      const user = users.rows[0];
+      const template = templateCodePin({
+        nom: user.nom,
+        prenom: user.prenom,
+        codePin: pin,
+      });
 
-    await transporter.sendMail(mailOptions);
-    res.json({ message: 'Code envoyé par email.' });
+      await envoyerEmail({
+        to: email.toLowerCase().trim(),
+        subject: template.subject,
+        html: template.html,
+      });
+    } catch (emailError) {
+      console.error('⚠️ Email code PIN non envoyé:', emailError.message);
+      // On continue quand même (le code est en base)
+    }
+
+    res.json({ message: 'Code envoyé par email. Vérifiez votre boîte (et le dossier spam).' });
   } catch (error) {
     console.error('❌ ERREUR FORGOT PASSWORD :', error);
-    res.status(500).json({ error: "Erreur lors de l'envoi de l'email.", details: error.message });
+    res.status(500).json({ error: 'Erreur serveur', details: error.message });
   }
 }
 
@@ -187,6 +208,10 @@ async function forgotPassword(req, res) {
 async function resetPassword(req, res) {
   try {
     const { email, code_pin, nouveau_mot_de_passe } = req.body;
+
+    if (!email || !code_pin || !nouveau_mot_de_passe) {
+      return res.status(400).json({ error: 'Email, code PIN et nouveau mot de passe requis' });
+    }
 
     // ✅ VALIDATION FORCE DU MOT DE PASSE
     const regex = /^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)(?=.*[^A-Za-z0-9]).{8,}$/;
@@ -196,17 +221,29 @@ async function resetPassword(req, res) {
       });
     }
 
+    // ✅ Vérifier le code PIN
     const pins = await pool.query(`
       SELECT * FROM reinitialisation_pin
       WHERE email = $1 AND code_pin = $2 AND expiration > NOW() AND utilise = 0
       ORDER BY id DESC LIMIT 1
-    `, [email, code_pin]);
+    `, [email.toLowerCase().trim(), code_pin]);
 
-    if (pins.rows.length === 0) return res.status(400).json({ error: 'Code PIN invalide ou expiré' });
+    if (pins.rows.length === 0) {
+      return res.status(400).json({ error: 'Code PIN invalide ou expiré' });
+    }
 
+    // ✅ Hasher et mettre à jour le mot de passe
     const hash = await bcrypt.hash(nouveau_mot_de_passe, 10);
-    await pool.query('UPDATE utilisateur SET mot_de_passe_hash = $1 WHERE email = $2', [hash, email]);
-    await pool.query('UPDATE reinitialisation_pin SET utilise = 1 WHERE id = $1', [pins.rows[0].id]);
+    await pool.query(
+      'UPDATE utilisateur SET mot_de_passe_hash = $1 WHERE email = $2',
+      [hash, email.toLowerCase().trim()]
+    );
+
+    // ✅ Marquer le code comme utilisé
+    await pool.query(
+      'UPDATE reinitialisation_pin SET utilise = 1 WHERE id = $1',
+      [pins.rows[0].id]
+    );
 
     res.json({ message: 'Mot de passe réinitialisé avec succès' });
   } catch (error) {
@@ -214,7 +251,6 @@ async function resetPassword(req, res) {
     res.status(500).json({ error: 'Erreur serveur', details: error.message });
   }
 }
-
 // GET /api/auth/me
 async function getMe(req, res) {
   try {
