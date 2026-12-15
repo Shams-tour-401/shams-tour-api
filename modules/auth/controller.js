@@ -66,7 +66,14 @@ async function register(req, res) {
       return res.status(400).json({ error: 'Tous les champs sont obligatoires' });
     }
 
-    // ✅ NORMALISER le sexe (Homme → M, Femme → F, autre → autre)
+        //  VALIDATION FORCE DU MOT DE PASSE
+    const regex = /^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)(?=.*[^A-Za-z0-9]).{8,}$/;
+    if (!regex.test(mot_de_passe)) {
+      return res.status(400).json({ 
+        error: 'Le mot de passe doit contenir : 8 caractères minimum, 1 majuscule, 1 minuscule, 1 chiffre, 1 caractère spécial' 
+      });
+    }
+    //  NORMALISER le sexe (Homme → M, Femme → F, autre → autre)
     const sexeNormalise = normaliserSexe(sexe);
     console.log('📝 Inscription:', { nom, prenom, email, sexe_brut: sexe, sexe_normalise: sexeNormalise });
 
