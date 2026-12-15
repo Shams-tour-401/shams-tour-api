@@ -370,11 +370,12 @@ async function getDemandeById(req, res) {
     console.log(`\n📥 getDemandeById(${id}) - DÉBUT`);
     
     const result = await pool.query(`
-      SELECT d.*, dest.nom AS destination_nom, u.nom_complet AS conseiller_nom,
+      SELECT d.*, dest.nom AS destination_nom, u.nom_complet AS conseiller_nom,u.email AS email,cl.email AS email,
         CASE WHEN d.sans_circuit = 0 THEN 'circuit' ELSE 'activite' END AS type_demande
       FROM demande d
       LEFT JOIN destination dest ON dest.id = d.destination_id
       LEFT JOIN utilisateur u ON d.conseiller_id = u.id
+      LEFT JOIN utilisateur cl ON d.utilisateur_id = cl.id
       WHERE d.id = $1
     `, [id]);
 
