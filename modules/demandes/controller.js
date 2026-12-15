@@ -370,7 +370,13 @@ async function getDemandeById(req, res) {
     console.log(`\n📥 getDemandeById(${id}) - DÉBUT`);
     
     const result = await pool.query(`
-      SELECT d.*, dest.nom AS destination_nom, u.nom_complet AS conseiller_nom,cl.email AS email_client,u.email AS email,cl.email AS email,COALESCE(d.sexe, cl.sexe) AS sexe_client
+      SELECT 
+        d.*,
+        dest.nom AS destination_nom,
+        u.nom_complet AS conseiller_nom,
+        cl.email AS email_client,
+        cl.nom_complet AS client_nom,
+        COALESCE(d.sexe, cl.sexe) AS sexe_client,
         CASE WHEN d.sans_circuit = 0 THEN 'circuit' ELSE 'activite' END AS type_demande
       FROM demande d
       LEFT JOIN destination dest ON dest.id = d.destination_id
@@ -384,18 +390,21 @@ async function getDemandeById(req, res) {
     }
 
     const demande = result.rows[0];
-        //  Ajouter email et sexe au niveau racine
-    demande.email = demande.email_client || demande.email_conseiller;
-    demande.sexe = demande.sexe_client;
+    
+    // ✅ Ajouter email et sexe au niveau racine
+    demande.email = demande.email_client || null;
+    demande.sexe = demande.sexe_client || null;
+    demande.client_nom = demande.client_nom || null;
 
     demande.elements = await getElementsDemande(demande.id);
     console.log(`📦 Demande ${id} trouvée:`, {
       id: demande.id,
       sans_circuit: demande.sans_circuit,
       prix_estime: demande.prix_estime,
+      email: demande.email,
+      sexe: demande.sexe,
     });
 
-    demande.elements = await getElementsDemande(demande.id);
     console.log(`📤 getDemandeById(${id}): ${demande.elements.length} activité(s) ajoutée(s)`);
 
     const evenements = await pool.query(`
@@ -445,7 +454,7 @@ async function getDemandeById(req, res) {
     });
   } catch (error) {
     console.error('❌ Erreur getDemandeById :', error);
-    res.status(500).json({ error: 'Erreur serveur' });
+    res.status(500).json({ error: 'Erreur serveur', detail: error.message });
   }
 }
 
