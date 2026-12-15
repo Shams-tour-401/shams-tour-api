@@ -1,6 +1,8 @@
 // modules/demandes/controller.js
 const { pool } = require('../../config/db');
 const crypto = require('crypto');
+const { envoyerEmail } = require('../../utils/email');
+const { templateDemande } = require('../../utils/emailTemplates');
 
 // Générer une référence unique
 function genererReference() {
@@ -227,6 +229,45 @@ async function creerDemande(req, res) {
     console.log('✅ VÉRIFICATION FINALE: ', verif.rows[0].nb, 'activité(s) en base pour demande', demandeId);
 
     await client.query('COMMIT');
+
+    // ✅ ENVOYER L'EMAIL DE CONFIRMATION DE DEMANDE
+try {
+  // Récupérer l'email du client
+  const userResult = await pool.query(
+    'SELECT email, nom, prenom FROM utilisateur WHERE id = $1',
+    [userId]
+  );
+
+  if (userResult.rows.length > 0 && userResult.rows[0].email) {
+    const user = userResult.rows[0];
+    
+    // Récupérer le nom de la destination
+    const destResult = await pool.query(
+      'SELECT nom FROM destination WHERE id = $1',
+      [destination_id]
+    );
+    const destinationNom = destResult.rows[0]?.nom || 'Séjour personnalisé';
+
+    const template = templateDemande({
+      nom: user.nom,
+      prenom: user.prenom,
+      reference,
+      destination: destinationNom,
+      dateDepart: new Date(date_depart).toLocaleDateString('fr-FR'),
+      prixEstime: prix_estime,
+      jetonSuivi: jeton,
+    });
+
+    await envoyerEmail({
+      to: user.email,
+      subject: template.subject,
+      html: template.html,
+    });
+  }
+} catch (emailError) {
+  console.error('⚠️ Email demande non envoyé:', emailError.message);
+  // On ne bloque pas la création si l'email échoue
+}
 
     return res.status(201).json({
       message: 'Demande envoyée avec succès',
