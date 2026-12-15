@@ -3,6 +3,8 @@ const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
 const nodemailer = require('nodemailer');
 const { pool } = require('../../config/db');
+const { envoyerEmail } = require('../../uftils/email');
+const { templateBienvenue } = require('../../utils/emailTemplates');
 
 // Configuration de l'envoi de mail
 const transporter = nodemailer.createTransport({
@@ -123,6 +125,19 @@ async function register(req, res) {
       sexeNormalise,
       hash
     ]);
+
+       // ENVOYER L'EMAIL DE BIENVENUE
+    try {
+      const template = templateBienvenue({ nom: nomTrim, prenom: prenomTrim });
+      await envoyerEmail({
+        to: email.trim().toLowerCase(),
+        subject: template.subject,
+        html: template.html,
+      });
+    } catch (emailError) {
+      console.error('⚠️ Email bienvenue non envoyé:', emailError.message);
+      // On ne bloque pas l'inscription si l'email échoue
+    }
 
     res.status(201).json({ message: 'Compte créé avec succès' });
   } catch (error) {
