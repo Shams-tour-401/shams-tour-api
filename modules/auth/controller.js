@@ -3,7 +3,7 @@ const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
 const nodemailer = require('nodemailer');
 const { pool } = require('../../config/db');
-const { envoyerEmail } = require('../../uftils/email');
+const { envoyerEmail } = require('../../utils/email');
 const { templateBienvenue } = require('../../utils/emailTemplates');
 
 // Configuration de l'envoi de mail
