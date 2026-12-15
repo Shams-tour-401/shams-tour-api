@@ -62,7 +62,7 @@ async function login(req, res) {
 async function register(req, res) {
   try {
     const { nom, prenom, email, mot_de_passe, sexe } = req.body;
-    if (!nom || !prenom || !email || !mot_de_passe || !sexe) {
+    if (!nom || !email || !mot_de_passe || !sexe) {
       return res.status(400).json({ error: 'Tous les champs sont obligatoires' });
     }
 
@@ -84,12 +84,12 @@ async function register(req, res) {
 
     const hash = await bcrypt.hash(mot_de_passe, 10);
     const identifiant = email.split('@')[0] + Math.floor(Math.random() * 1000);
-    const nomComplet = `${prenom} ${nom}`;
+    const nomComplet = prenom ? `${prenom} ${nom}` : nom;
 
     await pool.query(`
       INSERT INTO utilisateur (identifiant, prenom, nom, nom_complet, email, sexe, mot_de_passe_hash, role, statut)
       VALUES ($1, $2, $3, $4, $5, $6, $7, 'client', 'actif')
-    `, [identifiant, prenom, nom, nomComplet, email, sexeNormalise, hash]);
+    `, [identifiant, prenom || null, nom, nomComplet, email, sexeNormalise, hash]);
 
     res.status(201).json({ message: 'Compte créé avec succès' });
   } catch (error) {
@@ -240,4 +240,3 @@ module.exports = {
   updateProfil,
   changePassword,
   getMe 
-};
