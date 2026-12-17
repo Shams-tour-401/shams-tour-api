@@ -223,5 +223,133 @@ function templateCodePin({ nom, prenom, codePin }) {
     }),
   };
 }
+/**
+ * Template : Email de notification à l'admin (nouvelle demande)
+ */
+function templateAdminDemande({
+  reference,
+  nomClient,
+  telephone,
+  emailClient,
+  destination,
+  dateDepart,
+  nombreJours,
+  adultes,
+  enfants,
+  prixEstime,
+  typeDemande,
+  activites,
+  lienAdmin,
+}) {
+  const activitesHtml = activites && activites.length > 0
+    ? activites.map(act => `
+        <tr>
+          <td style="padding: 6px 0; border-bottom: 1px solid #eee; color: #555;">${act.nom}</td>
+          <td style="padding: 6px 0; border-bottom: 1px solid #eee; text-align: right; font-weight: 600; color: #2C3E50;">
+            ${Number(act.prix_vente).toLocaleString('fr-FR')} Ar
+          </td>
+        </tr>
+      `).join('')
+    : '<tr><td colspan="2" style="padding: 6px 0; color: #999; font-style: italic;">Aucune activité</td></tr>';
 
-module.exports = { templateBienvenue, templateDemande, templateCodePin };
+  return {
+    subject: `🔔 Nouvelle demande ${reference} — ${nomClient}`,
+    html: `
+      <div style="font-family: Arial, sans-serif; max-width: 600px; margin: auto; padding: 20px;">
+        <div style="text-align: center; margin-bottom: 24px;">
+          <h1 style="color: #C0392B; margin: 0;">Shams Tour</h1>
+          <p style="color: #666; margin: 4px 0 0; font-size: 13px;">Nouvelle demande client</p>
+        </div>
+
+        <div style="background: #FFF3E0; border-left: 4px solid #E67E22; padding: 12px 16px; margin-bottom: 20px; border-radius: 8px;">
+          <p style="margin: 0; font-size: 14px; color: #E67E22; font-weight: 700;">
+            🔔 Une nouvelle demande vient d'être créée
+          </p>
+        </div>
+
+        <h2 style="color: #2C3E50; font-size: 18px; margin-bottom: 12px;">
+          Référence : ${reference}
+        </h2>
+
+        <div style="background: #F8F9FA; border-radius: 12px; padding: 20px; margin: 20px 0;">
+          <h3 style="color: #2C3E50; margin-top: 0; font-size: 15px;">👤 Informations client</h3>
+          <table style="width: 100%; border-collapse: collapse; font-size: 14px;">
+            <tr>
+              <td style="padding: 6px 0; color: #666; width: 40%;">Nom</td>
+              <td style="padding: 6px 0; font-weight: 700; color: #2C3E50;">${nomClient}</td>
+            </tr>
+            <tr>
+              <td style="padding: 6px 0; color: #666;">Téléphone</td>
+              <td style="padding: 6px 0; font-weight: 700; color: #2C3E50;">
+                <a href="tel:${telephone}" style="color: #C0392B; text-decoration: none;">${telephone}</a>
+              </td>
+            </tr>
+            ${emailClient ? `
+            <tr>
+              <td style="padding: 6px 0; color: #666;">Email</td>
+              <td style="padding: 6px 0; font-weight: 700; color: #2C3E50;">
+                <a href="mailto:${emailClient}" style="color: #C0392B; text-decoration: none;">${emailClient}</a>
+              </td>
+            </tr>` : ''}
+          </table>
+        </div>
+
+        <div style="background: #F8F9FA; border-radius: 12px; padding: 20px; margin: 20px 0;">
+          <h3 style="color: #2C3E50; margin-top: 0; font-size: 15px;">🗺️ Détails du voyage</h3>
+          <table style="width: 100%; border-collapse: collapse; font-size: 14px;">
+            <tr>
+              <td style="padding: 6px 0; color: #666; width: 40%;">Type</td>
+              <td style="padding: 6px 0; font-weight: 700; color: #2C3E50;">${typeDemande}</td>
+            </tr>
+            <tr>
+              <td style="padding: 6px 0; color: #666;">Destination</td>
+              <td style="padding: 6px 0; font-weight: 700; color: #2C3E50;">${destination}</td>
+            </tr>
+            <tr>
+              <td style="padding: 6px 0; color: #666;">Date de départ</td>
+              <td style="padding: 6px 0; font-weight: 700; color: #2C3E50;">${dateDepart}</td>
+            </tr>
+            <tr>
+              <td style="padding: 6px 0; color: #666;">Nombre de jours</td>
+              <td style="padding: 6px 0; font-weight: 700; color: #2C3E50;">${nombreJours}</td>
+            </tr>
+            <tr>
+              <td style="padding: 6px 0; color: #666;">Voyageurs</td>
+              <td style="padding: 6px 0; font-weight: 700; color: #2C3E50;">${adultes} adulte(s)${enfants > 0 ? ` + ${enfants} enfant(s)` : ''}</td>
+            </tr>
+            <tr>
+              <td style="padding: 6px 0; color: #666;">Prix estimé</td>
+              <td style="padding: 6px 0; font-weight: 800; color: #C0392B; font-size: 16px;">
+                ${Number(prixEstime).toLocaleString('fr-FR')} Ar
+              </td>
+            </tr>
+          </table>
+        </div>
+
+        ${activites && activites.length > 0 ? `
+        <div style="background: #F8F9FA; border-radius: 12px; padding: 20px; margin: 20px 0;">
+          <h3 style="color: #2C3E50; margin-top: 0; font-size: 15px;">📋 Activités choisies (${activites.length})</h3>
+          <table style="width: 100%; border-collapse: collapse; font-size: 13px;">
+            ${activitesHtml}
+          </table>
+        </div>` : ''}
+
+        <div style="text-align: center; margin: 30px 0;">
+          <a href="${lienAdmin}" 
+             style="display: inline-block; background: #C0392B; color: white; padding: 14px 32px; 
+                    text-decoration: none; border-radius: 25px; font-weight: bold; font-size: 15px;">
+            🔗 Voir la demande dans l'admin
+          </a>
+        </div>
+
+        <p style="color: #999; font-size: 12px; text-align: center; margin-top: 30px;">
+          Cet email a été envoyé automatiquement. Merci de ne pas y répondre.
+        </p>
+      </div>
+    `,
+  };
+}
+
+module.exports = { templateBienvenue, templateDemande, templateCodePin, templateAdminDemande };
+
+
