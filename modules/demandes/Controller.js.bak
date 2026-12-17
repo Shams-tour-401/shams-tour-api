@@ -1,6 +1,8 @@
 // modules/demandes/controller.js
 const { pool } = require('../../config/db');
 const crypto = require('crypto');
+const { envoyerEmail } = require('../../utils/email');
+const { templateDemande } = require('../../utils/emailTemplates');
 
 // Générer une référence unique
 function genererReference() {
@@ -228,6 +230,45 @@ async function creerDemande(req, res) {
 
     await client.query('COMMIT');
 
+    // ✅ ENVOYER L'EMAIL DE CONFIRMATION DE DEMANDE
+try {
+  // Récupérer l'email du client
+  const userResult = await pool.query(
+    'SELECT email, nom, prenom FROM utilisateur WHERE id = $1',
+    [userId]
+  );
+
+  if (userResult.rows.length > 0 && userResult.rows[0].email) {
+    const user = userResult.rows[0];
+    
+    // Récupérer le nom de la destination
+    const destResult = await pool.query(
+      'SELECT nom FROM destination WHERE id = $1',
+      [destination_id]
+    );
+    const destinationNom = destResult.rows[0]?.nom || 'Séjour personnalisé';
+
+    const template = templateDemande({
+      nom: user.nom,
+      prenom: user.prenom,
+      reference,
+      destination: destinationNom,
+      dateDepart: new Date(date_depart).toLocaleDateString('fr-FR'),
+      prixEstime: prix_estime,
+      jetonSuivi: jeton,
+    });
+
+    await envoyerEmail({
+      to: user.email,
+      subject: template.subject,
+      html: template.html,
+    });
+  }
+} catch (emailError) {
+  console.error('⚠️ Email demande non envoyé:', emailError.message);
+  // On ne bloque pas la création si l'email échoue
+}
+
     return res.status(201).json({
       message: 'Demande envoyée avec succès',
       id: demandeId,
@@ -370,7 +411,13 @@ async function getDemandeById(req, res) {
     console.log(`\n📥 getDemandeById(${id}) - DÉBUT`);
     
     const result = await pool.query(`
-      SELECT d.*, dest.nom AS destination_nom, u.nom_complet AS conseiller_nom,cl.email AS email_client,u.email AS email,cl.email AS email,COALESCE(d.sexe, cl.sexe) AS sexe_client
+      SELECT 
+        d.*,
+        dest.nom AS destination_nom,
+        u.nom_complet AS conseiller_nom,
+        cl.email AS email_client,
+        cl.nom_complet AS client_nom,
+        COALESCE(d.sexe, cl.sexe) AS sexe_client,
         CASE WHEN d.sans_circuit = 0 THEN 'circuit' ELSE 'activite' END AS type_demande
       FROM demande d
       LEFT JOIN destination dest ON dest.id = d.destination_id
@@ -384,18 +431,21 @@ async function getDemandeById(req, res) {
     }
 
     const demande = result.rows[0];
-        //  Ajouter email et sexe au niveau racine
-    demande.email = demande.email_client || demande.email_conseiller;
-    demande.sexe = demande.sexe_client;
+    
+    // ✅ Ajouter email et sexe au niveau racine
+    demande.email = demande.email_client || null;
+    demande.sexe = demande.sexe_client || null;
+    demande.client_nom = demande.client_nom || null;
 
     demande.elements = await getElementsDemande(demande.id);
     console.log(`📦 Demande ${id} trouvée:`, {
       id: demande.id,
       sans_circuit: demande.sans_circuit,
       prix_estime: demande.prix_estime,
+      email: demande.email,
+      sexe: demande.sexe,
     });
 
-    demande.elements = await getElementsDemande(demande.id);
     console.log(`📤 getDemandeById(${id}): ${demande.elements.length} activité(s) ajoutée(s)`);
 
     const evenements = await pool.query(`
@@ -445,7 +495,7 @@ async function getDemandeById(req, res) {
     });
   } catch (error) {
     console.error('❌ Erreur getDemandeById :', error);
-    res.status(500).json({ error: 'Erreur serveur' });
+    res.status(500).json({ error: 'Erreur serveur', detail: error.message });
   }
 }
 
@@ -746,27 +796,52 @@ async function modifierDemande(req, res) {
 }
 
 // DELETE /api/demandes/:id
+// DELETE /api/demandes/:id
 async function supprimerDemande(req, res) {
+  const client = await pool.connect();
   try {
     const { id } = req.params;
 
-    const demande = await pool.query('SELECT * FROM demande WHERE id = $1', [id]);
-    if (demande.rows.length === 0) return res.status(404).json({ error: 'Demande non trouvée' });
+    const demande = await client.query('SELECT * FROM demande WHERE id = $1', [id]);
+    if (demande.rows.length === 0) {
+      return res.status(404).json({ error: 'Demande non trouvée' });
+    }
 
-    if (['confirmee', 'annulee'].includes(demande.rows[0].statut)) {
+    const d = demande.rows[0];
+
+    if (['confirmee', 'annulee'].includes(d.statut)) {
       return res.status(400).json({ error: 'Cette demande ne peut plus être supprimée.' });
     }
 
-    await pool.query('DELETE FROM demande_activite WHERE demande_id = $1', [id]);
-    await pool.query('DELETE FROM evenement WHERE demande_id = $1', [id]);
-    await pool.query('DELETE FROM note WHERE demande_id = $1', [id]);
-    await pool.query('DELETE FROM proposition WHERE demande_id = $1', [id]);
-    await pool.query('DELETE FROM demande WHERE id = $1', [id]);
+    await client.query('BEGIN');
+
+    // ✅ Archiver AVANT suppression
+    await client.query(`
+      INSERT INTO demande_supprimee (
+        demande_id, reference, nom_client, telephone,
+        destination_id, statut_avant, date_creation_demande, supprime_par
+      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+    `, [
+      d.id, d.reference, d.nom_client, d.telephone,
+      d.destination_id, d.statut, d.date_creation,
+      req.utilisateur?.id || null
+    ]);
+
+    await client.query('DELETE FROM demande_activite WHERE demande_id = $1', [id]);
+    await client.query('DELETE FROM evenement WHERE demande_id = $1', [id]);
+    await client.query('DELETE FROM note WHERE demande_id = $1', [id]);
+    await client.query('DELETE FROM proposition WHERE demande_id = $1', [id]);
+    await client.query('DELETE FROM demande WHERE id = $1', [id]);
+
+    await client.query('COMMIT');
 
     res.json({ message: 'Demande supprimée avec succès' });
   } catch (error) {
+    await client.query('ROLLBACK');
     console.error('Erreur supprimerDemande :', error);
     res.status(500).json({ error: 'Erreur serveur' });
+  } finally {
+    client.release();
   }
 }
 
@@ -815,6 +890,24 @@ async function getMesDemandes(req, res) {
   }
 }
 
+
+// GET /api/demandes/stats/supprimees
+async function getStatsSupprimees(req, res) {
+  try {
+    const result = await pool.query(`
+      SELECT
+        COUNT(*) AS total,
+        COUNT(*) FILTER (WHERE date_suppression >= CURRENT_DATE) AS aujourd_hui,
+        COUNT(*) FILTER (WHERE date_suppression >= NOW() - INTERVAL '7 days') AS cette_semaine,
+        COUNT(*) FILTER (WHERE date_suppression >= NOW() - INTERVAL '30 days') AS ce_mois
+      FROM demande_supprimee
+    `);
+    res.json(result.rows[0]);
+  } catch (error) {
+    console.error('Erreur getStatsSupprimees :', error);
+    res.status(500).json({ error: 'Erreur serveur' });
+  }
+}
 module.exports = {
   creerDemande,
   getDemandeByJeton,
@@ -828,5 +921,6 @@ module.exports = {
   getMesDemandes,
   detecterDoublons,
   modifierDemande,
-  supprimerDemande
+  supprimerDemande,
+  getStatsSupprimees   
 };
