@@ -2,7 +2,12 @@
 const { pool } = require('../../config/db');
 const crypto = require('crypto');
 const { envoyerEmail } = require('../../utils/email');
-const { templateDemande } = require('../../utils/emailTemplates');
+const {
+  templateDemande,
+  templateBienvenue,
+  templateCodePin,
+  templateAdminDemande,
+} = require('../../utils/emailTemplates');
 
 // Générer une référence unique
 function genererReference() {
@@ -23,7 +28,7 @@ function genererJeton() {
 async function getElementsDemande(demandeId) {
   try {
     console.log(`\n🔍 getElementsDemande(${demandeId}) - DÉBUT`);
-    
+
     const brutes = await pool.query(
       'SELECT * FROM demande_activite WHERE demande_id = $1',
       [demandeId]
@@ -31,7 +36,7 @@ async function getElementsDemande(demandeId) {
     console.log(`📦 Lignes brutes dans demande_activite: ${brutes.rows.length}`);
 
     const result = await pool.query(`
-      SELECT 
+      SELECT
         da.id,
         da.demande_id,
         da.activite_id,
@@ -61,7 +66,7 @@ async function getElementsDemande(demandeId) {
       WHERE da.demande_id = $1
       ORDER BY da.id
     `, [demandeId]);
-    
+
     console.log(`📦 getElementsDemande(${demandeId}): ${result.rows.length} activité(s) après JOIN`);
     if (result.rows.length > 0) {
       console.log('📦 Détail:', result.rows.map(r => ({
@@ -89,7 +94,7 @@ async function creerDemande(req, res) {
       adultes, enfants = 0, ages_enfants = [],
       profil, envies = [], rythme, budget, budget_type,
       nom_client, telephone, creneau_rappel, commentaire,
-      cle_envoi, prix_estime, elements 
+      cle_envoi, prix_estime, elements
     } = req.body;
 
     console.log('\n📥 ===== CRÉATION DEMANDE =====');
@@ -175,7 +180,7 @@ async function creerDemande(req, res) {
       for (let i = 0; i < elements.length; i++) {
         const el = elements[i];
         const activiteId = el.activite_id || el.id;
-        
+
         console.log(`📦 [${i + 1}/${elements.length}] INSERT:`, {
           demande_id: demandeId,
           activite_id: activiteId,
@@ -230,44 +235,82 @@ async function creerDemande(req, res) {
 
     await client.query('COMMIT');
 
-    // ✅ ENVOYER L'EMAIL DE CONFIRMATION DE DEMANDE
-try {
-  // Récupérer l'email du client
-  const userResult = await pool.query(
-    'SELECT email, nom, prenom FROM utilisateur WHERE id = $1',
-    [userId]
-  );
+    // ✅ ENVOYER LES EMAILS (client + admin)
+    try {
+      // Récupérer les infos du client et de la destination
+      const userResult = await pool.query(
+        'SELECT email, nom, prenom FROM utilisateur WHERE id = $1',
+        [userId]
+      );
+      const destResult = await pool.query(
+        'SELECT nom FROM destination WHERE id = $1',
+        [destination_id]
+      );
 
-  if (userResult.rows.length > 0 && userResult.rows[0].email) {
-    const user = userResult.rows[0];
-    
-    // Récupérer le nom de la destination
-    const destResult = await pool.query(
-      'SELECT nom FROM destination WHERE id = $1',
-      [destination_id]
-    );
-    const destinationNom = destResult.rows[0]?.nom || 'Séjour personnalisé';
+      const user = userResult.rows[0];
+      const destinationNom = destResult.rows[0]?.nom || 'Séjour personnalisé';
+      const typeDemandeLabel = sansCircuitNormalise === 1 ? 'Activité / Séjour' : 'Circuit';
 
-    const template = templateDemande({
-      nom: user.nom,
-      prenom: user.prenom,
-      reference,
-      destination: destinationNom,
-      dateDepart: new Date(date_depart).toLocaleDateString('fr-FR'),
-      prixEstime: prix_estime,
-      jetonSuivi: jeton,
-    });
+      // ✅ EMAIL AU CLIENT
+      if (user && user.email) {
+        try {
+          const templateClient = templateDemande({
+            nom: user.nom,
+            prenom: user.prenom,
+            reference,
+            destination: destinationNom,
+            dateDepart: new Date(date_depart).toLocaleDateString('fr-FR'),
+            prixEstime: prix_estime,
+            jetonSuivi: jeton,
+          });
 
-    await envoyerEmail({
-      to: user.email,
-      subject: template.subject,
-      html: template.html,
-    });
-  }
-} catch (emailError) {
-  console.error('⚠️ Email demande non envoyé:', emailError.message);
-  // On ne bloque pas la création si l'email échoue
-}
+          await envoyerEmail({
+            to: user.email,
+            subject: templateClient.subject,
+            html: templateClient.html,
+          });
+          console.log(`✅ Email client envoyé à ${user.email}`);
+        } catch (err) {
+          console.error('⚠️ Email client non envoyé:', err.message);
+        }
+      }
+
+      // ✅ EMAIL À L'ADMIN
+      const adminEmail = process.env.ADMIN_EMAIL;
+      if (adminEmail) {
+        try {
+          const templateAdmin = templateAdminDemande({
+            reference,
+            nomClient,
+            telephone,
+            emailClient: user?.email || null,
+            destination: destinationNom,
+            dateDepart: new Date(date_depart).toLocaleDateString('fr-FR'),
+            nombreJours: nombre_jours,
+            adultes,
+            enfants,
+            prixEstime: prix_estime,
+            typeDemande: typeDemandeLabel,
+            activites: elements || [],
+            lienAdmin: 'https://shams-tour-admin.onrender.com/login',
+          });
+
+          await envoyerEmail({
+            to: adminEmail,
+            subject: templateAdmin.subject,
+            html: templateAdmin.html,
+          });
+          console.log(`✅ Email admin envoyé à ${adminEmail}`);
+        } catch (err) {
+          console.error('⚠️ Email admin non envoyé:', err.message);
+        }
+      } else {
+        console.warn('⚠️ ADMIN_EMAIL non défini dans les variables d\'environnement');
+      }
+    } catch (emailError) {
+      console.error('⚠️ Erreur globale envoi emails:', emailError.message);
+      // On ne bloque pas la création si l'email échoue
+    }
 
     return res.status(201).json({
       message: 'Demande envoyée avec succès',
@@ -409,9 +452,9 @@ async function getDemandeById(req, res) {
   try {
     const { id } = req.params;
     console.log(`\n📥 getDemandeById(${id}) - DÉBUT`);
-    
+
     const result = await pool.query(`
-      SELECT 
+      SELECT
         d.*,
         dest.nom AS destination_nom,
         u.nom_complet AS conseiller_nom,
@@ -431,8 +474,7 @@ async function getDemandeById(req, res) {
     }
 
     const demande = result.rows[0];
-    
-    // ✅ Ajouter email et sexe au niveau racine
+
     demande.email = demande.email_client || null;
     demande.sexe = demande.sexe_client || null;
     demande.client_nom = demande.client_nom || null;
@@ -457,7 +499,7 @@ async function getDemandeById(req, res) {
     `, [demande.id]);
 
     const compteurAppels = await pool.query(`
-      SELECT 
+      SELECT
         COUNT(*) AS total,
         SUM(CASE WHEN detail LIKE '%abouti%' THEN 1 ELSE 0 END) AS aboutis,
         SUM(CASE WHEN DATE(date_evenement) = CURRENT_DATE THEN 1 ELSE 0 END) AS aujourd_hui,
@@ -480,7 +522,7 @@ async function getDemandeById(req, res) {
     `, [demande.id]);
 
     console.log(`📤 getDemandeById(${id}) - FIN\n`);
-    
+
     res.json({
       ...demande,
       evenements: evenements.rows,
@@ -796,7 +838,6 @@ async function modifierDemande(req, res) {
 }
 
 // DELETE /api/demandes/:id
-// DELETE /api/demandes/:id
 async function supprimerDemande(req, res) {
   const client = await pool.connect();
   try {
@@ -850,7 +891,7 @@ async function getMesDemandes(req, res) {
   try {
     const userId = req.utilisateur.id;
     console.log(`\n📥 getMesDemandes(userId=${userId}) - DÉBUT`);
-    
+
     const result = await pool.query(`
       SELECT d.*, dest.nom AS destination_nom,
         CASE WHEN d.sans_circuit = 0 THEN 'circuit' ELSE 'activite' END AS type_demande
@@ -890,7 +931,6 @@ async function getMesDemandes(req, res) {
   }
 }
 
-
 // GET /api/demandes/stats/supprimees
 async function getStatsSupprimees(req, res) {
   try {
@@ -908,6 +948,7 @@ async function getStatsSupprimees(req, res) {
     res.status(500).json({ error: 'Erreur serveur' });
   }
 }
+
 module.exports = {
   creerDemande,
   getDemandeByJeton,
@@ -922,5 +963,5 @@ module.exports = {
   detecterDoublons,
   modifierDemande,
   supprimerDemande,
-  getStatsSupprimees   
+  getStatsSupprimees
 };
