@@ -38,10 +38,14 @@ router.get('/', verifierToken, controller.getAllDemandes);
 // Détail d'une demande
 router.get('/:id', verifierToken, controller.getDemandeById);
 
+router.get('/stats/supprimees', authentifier, autoriserRoles('administrateur', 'conseiller'), controller.getStatsSupprimees);
+
 // ⚠️ IMPORTANT : Ces routes spécifiques DOIVENT être déclarées AVANT /:id
 // pour ne pas être interprétées comme un ID.
 router.put('/:id/statut', verifierToken, controller.changerStatut);
 router.post('/:id/notes', verifierToken, controller.ajouterNote);
 router.post('/:id/appels', verifierToken, controller.enregistrerAppel);
+
+
 
 module.exports = router;
