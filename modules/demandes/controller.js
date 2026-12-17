@@ -796,27 +796,52 @@ async function modifierDemande(req, res) {
 }
 
 // DELETE /api/demandes/:id
+// DELETE /api/demandes/:id
 async function supprimerDemande(req, res) {
+  const client = await pool.connect();
   try {
     const { id } = req.params;
 
-    const demande = await pool.query('SELECT * FROM demande WHERE id = $1', [id]);
-    if (demande.rows.length === 0) return res.status(404).json({ error: 'Demande non trouvée' });
+    const demande = await client.query('SELECT * FROM demande WHERE id = $1', [id]);
+    if (demande.rows.length === 0) {
+      return res.status(404).json({ error: 'Demande non trouvée' });
+    }
 
-    if (['confirmee', 'annulee'].includes(demande.rows[0].statut)) {
+    const d = demande.rows[0];
+
+    if (['confirmee', 'annulee'].includes(d.statut)) {
       return res.status(400).json({ error: 'Cette demande ne peut plus être supprimée.' });
     }
 
-    await pool.query('DELETE FROM demande_activite WHERE demande_id = $1', [id]);
-    await pool.query('DELETE FROM evenement WHERE demande_id = $1', [id]);
-    await pool.query('DELETE FROM note WHERE demande_id = $1', [id]);
-    await pool.query('DELETE FROM proposition WHERE demande_id = $1', [id]);
-    await pool.query('DELETE FROM demande WHERE id = $1', [id]);
+    await client.query('BEGIN');
+
+    // ✅ Archiver AVANT suppression
+    await client.query(`
+      INSERT INTO demande_supprimee (
+        demande_id, reference, nom_client, telephone,
+        destination_id, statut_avant, date_creation_demande, supprime_par
+      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+    `, [
+      d.id, d.reference, d.nom_client, d.telephone,
+      d.destination_id, d.statut, d.date_creation,
+      req.utilisateur?.id || null
+    ]);
+
+    await client.query('DELETE FROM demande_activite WHERE demande_id = $1', [id]);
+    await client.query('DELETE FROM evenement WHERE demande_id = $1', [id]);
+    await client.query('DELETE FROM note WHERE demande_id = $1', [id]);
+    await client.query('DELETE FROM proposition WHERE demande_id = $1', [id]);
+    await client.query('DELETE FROM demande WHERE id = $1', [id]);
+
+    await client.query('COMMIT');
 
     res.json({ message: 'Demande supprimée avec succès' });
   } catch (error) {
+    await client.query('ROLLBACK');
     console.error('Erreur supprimerDemande :', error);
     res.status(500).json({ error: 'Erreur serveur' });
+  } finally {
+    client.release();
   }
 }
 
@@ -865,6 +890,24 @@ async function getMesDemandes(req, res) {
   }
 }
 
+
+// GET /api/demandes/stats/supprimees
+async function getStatsSupprimees(req, res) {
+  try {
+    const result = await pool.query(`
+      SELECT
+        COUNT(*) AS total,
+        COUNT(*) FILTER (WHERE date_suppression >= CURRENT_DATE) AS aujourd_hui,
+        COUNT(*) FILTER (WHERE date_suppression >= NOW() - INTERVAL '7 days') AS cette_semaine,
+        COUNT(*) FILTER (WHERE date_suppression >= NOW() - INTERVAL '30 days') AS ce_mois
+      FROM demande_supprimee
+    `);
+    res.json(result.rows[0]);
+  } catch (error) {
+    console.error('Erreur getStatsSupprimees :', error);
+    res.status(500).json({ error: 'Erreur serveur' });
+  }
+}
 module.exports = {
   creerDemande,
   getDemandeByJeton,
@@ -878,5 +921,6 @@ module.exports = {
   getMesDemandes,
   detecterDoublons,
   modifierDemande,
-  supprimerDemande
+  supprimerDemande,
+  getStatsSupprimees   
 };
