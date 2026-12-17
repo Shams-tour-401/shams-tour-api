@@ -32,20 +32,18 @@ router.delete('/:id', verifierToken, controller.supprimerDemande);
 // ROUTES ADMIN (gestion des demandes)
 // ========================================
 
+// ⚠️ Routes spécifiques AVANT /:id pour éviter les conflits
+router.get('/stats/supprimees', verifierToken, controller.getStatsSupprimees);
+
 // Liste des demandes
 router.get('/', verifierToken, controller.getAllDemandes);
 
-// Détail d'une demande
+// Détail d'une demande (DOIT être après toutes les routes spécifiques)
 router.get('/:id', verifierToken, controller.getDemandeById);
 
-router.get('/stats/supprimees', authentifier, autoriserRoles('administrateur', 'conseiller'), controller.getStatsSupprimees);
-
-// ⚠️ IMPORTANT : Ces routes spécifiques DOIVENT être déclarées AVANT /:id
-// pour ne pas être interprétées comme un ID.
+// Actions sur une demande
 router.put('/:id/statut', verifierToken, controller.changerStatut);
 router.post('/:id/notes', verifierToken, controller.ajouterNote);
 router.post('/:id/appels', verifierToken, controller.enregistrerAppel);
-
-
 
 module.exports = router;
