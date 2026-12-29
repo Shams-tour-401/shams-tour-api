@@ -281,7 +281,7 @@ async function creerDemande(req, res) {
         try {
           const templateAdmin = templateAdminDemande({
             reference,
-            nomClient,
+            nomClient: nom_client,
             telephone,
             emailClient: user?.email || null,
             destination: destinationNom,
