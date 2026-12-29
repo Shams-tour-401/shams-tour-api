@@ -104,8 +104,8 @@ async function createActivite(req, res) {
     const {
       nom, description, categorie, lieu_id, duree_min,
       creneaux, plage_debut, plage_fin,
-      age_min, age_max, effectif_min, effectif_max,
-      dependance_meteo, inclus, non_inclus, prix_minimal 
+      age_min, age_max,
+      dependance_meteo, inclus, non_inclus, prix_minimal
     } = req.body;
 
     if (!nom || !lieu_id || !duree_min) {
@@ -123,13 +123,19 @@ async function createActivite(req, res) {
     `, [
       nom, description, categorie, lieu_id, duree_min,
       creneaux, plage_debut, plage_fin,
-      age_min || 0, age_max || null, effectif_min || 1, effectif_max || 12,
-      dependance_meteo || 0, inclus, non_inclus, prix_minimal || null
+      age_min || 0,
+      age_max || null,
+      1,          
+      null,       
+      dependance_meteo || 0,
+      inclus,
+      non_inclus,
+      prix_minimal || null
     ]);
 
-    res.status(201).json({ 
-      message: 'Activité créée', 
-      id: result.rows[0].id 
+    res.status(201).json({
+      message: 'Activité créée',
+      id: result.rows[0].id
     });
   } catch (error) {
     console.error('Erreur createActivite :', error);
@@ -144,7 +150,7 @@ async function updateActivite(req, res) {
     const {
       nom, description, categorie, lieu_id, duree_min,
       creneaux, plage_debut, plage_fin,
-      age_min, age_max, effectif_min, effectif_max,
+      age_min, age_max,
       dependance_meteo, inclus, non_inclus, prix_minimal
     } = req.body;
 
@@ -159,8 +165,15 @@ async function updateActivite(req, res) {
     `, [
       nom, description, categorie, lieu_id, duree_min,
       creneaux, plage_debut, plage_fin,
-      age_min || 0, age_max || null, effectif_min || 1, effectif_max || 12,
-      dependance_meteo || 0, inclus, non_inclus, prix_minimal || null, id
+      age_min || 0,
+      age_max || null,
+      1,          
+      null,       
+      dependance_meteo || 0,
+      inclus,
+      non_inclus,
+      prix_minimal || null,
+      id
     ]);
 
     if (result.rowCount === 0) {
